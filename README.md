@@ -8,7 +8,7 @@
 
 这是独立维护的 [Alitzlan/bv](https://github.com/Alitzlan/bv) 分支。请勿向原作者提交此版本的问题或日志。
 
-[播放稳定性盘查与 Fire TV 验证](docs/playback-audit.md)
+[播放稳定性盘查](docs/playback-audit.md) · [Fire TV 滚动、内存与弹幕实测](docs/tv-scroll.md)
 
 [![Build Android APK](https://github.com/Alitzlan/bv/actions/workflows/android-apk-release.yml/badge.svg)](https://github.com/Alitzlan/bv/actions/workflows/android-apk-release.yml)
 [![Android Sdk Require](https://img.shields.io/badge/Android-6.0%2B-informational?logo=android)](https://developer.android.com/jetpack/androidx/versions#version-table)
