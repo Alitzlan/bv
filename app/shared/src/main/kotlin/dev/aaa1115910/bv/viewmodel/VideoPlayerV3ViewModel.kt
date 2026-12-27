@@ -43,7 +43,8 @@ import dev.aaa1115910.bv.player.entity.RequestState
 import dev.aaa1115910.bv.player.entity.Resolution
 import dev.aaa1115910.bv.player.entity.VideoAspectRatio
 import dev.aaa1115910.bv.player.entity.VideoCodec
-import dev.aaa1115910.bv.player.entity.VideoListItemData
+import dev.aaa1115910.bv.player.forAutoAdvance
+import dev.aaa1115910.bv.player.nextEpisode
 import dev.aaa1115910.bv.repository.VideoInfoRepository
 import dev.aaa1115910.bv.util.Prefs
 import dev.aaa1115910.bv.util.fException
@@ -80,6 +81,7 @@ class VideoPlayerV3ViewModel(
     private val videoPlayRepository: VideoPlayRepository,
 ) : ViewModel() {
     private val logger = KotlinLogging.logger { }
+    private var advanceJob: Job? = null
     private var loadVideoJob: Job? = null
     private var subtitleJob: Job? = null
     private var maskJob: Job? = null
@@ -90,6 +92,7 @@ class VideoPlayerV3ViewModel(
     fun setForeground(visible: Boolean) {
         foreground = visible
         if (!visible) {
+            advanceJob?.cancel()
             videoPlayer?.pause()
             danmakuPlayer?.pause()
         }
@@ -183,10 +186,12 @@ class VideoPlayerV3ViewModel(
         cid: Long,
         epid: Int? = null,
         seasonId: Int? = null,
-        continuePlayNext: Boolean = false
+        continuePlayNext: Boolean = false,
+        prepared: PlayData? = null
     ) {
         // Mobile may enter here from an IO coroutine. Serialize cancellation and player access.
         viewModelScope.launch {
+            advanceJob?.cancel()
             loadVideoJob?.cancel()
             qualityJob?.cancel()
             val restoreSubtitle = continuePlayNext && currentSubtitleId != -1L
@@ -207,7 +212,7 @@ class VideoPlayerV3ViewModel(
             loadVideoJob = launch load@{
                 addLogs("加载视频 av$avid，cid $cid")
                 try {
-                    val data = loadWithRetry()
+                    val data = prepared ?: loadWithRetry(avid, cid, epid ?: 0)
                     ensureActive()
                     needPay = data.needPay
                     if (data.needPay) {
@@ -253,12 +258,12 @@ class VideoPlayerV3ViewModel(
         }
     }
 
-    private suspend fun loadWithRetry(): PlayData {
+    private suspend fun loadWithRetry(aid: Long, cid: Long, episode: Int): PlayData {
         val network = BVApp.context.getSystemService(ConnectivityManager::class.java)
         var attempt = 0
         while (true) {
             try {
-                return withTimeoutOrNull(20_000) { fetchPlayData() }
+                return withTimeoutOrNull(20_000) { fetchPlayData(aid, cid, episode) }
                     ?: throw IOException("获取播放地址超时")
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -272,10 +277,12 @@ class VideoPlayerV3ViewModel(
         }
     }
 
-    private suspend fun fetchPlayData(): PlayData = withContext(Dispatchers.IO) {
+    private suspend fun fetchPlayData(
+        aid: Long = currentAid, cid: Long = currentCid, episode: Int = epid
+    ): PlayData = withContext(Dispatchers.IO) {
         if (fromSeason) {
             videoPlayRepository.getPgcPlayData(
-                aid = currentAid, cid = currentCid, epid = epid,
+                aid = aid, cid = cid, epid = episode,
                 preferCodec = currentVideoCodec.toBiliApiCodeType(),
                 preferApiType = Prefs.apiType,
                 enableProxy = proxyArea != ProxyArea.MainLand,
@@ -286,7 +293,7 @@ class VideoPlayerV3ViewModel(
                 }
             )
         } else {
-            videoPlayRepository.getPlayData(currentAid, currentCid, Prefs.apiType)
+            videoPlayRepository.getPlayData(aid, cid, Prefs.apiType)
         }
     }
 
@@ -647,16 +654,37 @@ class VideoPlayerV3ViewModel(
     }
 
     private fun playNextVideoInList(loop: Boolean = false) {
-        val items = availableVideoList.filterIsInstance<VideoListItemData>()
-        val index = items.indexOfFirst { it.cid == currentCid }
-        if (index < 0) return
-        val next = items.getOrNull(index + 1) ?: if (loop) items.firstOrNull() else null
-        if (next == null) return
-        partTitle = next.title
-        loadPlayUrl(next.aid, next.cid, next.epid, next.seasonId, continuePlayNext = true)
+        val next = nextEpisode(availableVideoList, currentAid, currentCid, loop) ?: return
+        val mode = currentPlayMode
+        advanceJob?.cancel()
+        advanceJob = viewModelScope.launch {
+            // Do not tear down the finished stream or change its history before the
+            // next episode has returned a playable track. Manual selections cancel this job.
+            val data = try {
+                loadWithRetry(next.aid, next.cid, next.epid ?: 0).forAutoAdvance()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.fWarn { "Auto-advance unavailable: ${error.message}" }
+                null
+            }
+            ensureActive()
+            if (!foreground || mode != currentPlayMode || videoPlayer?.playRequested != false) {
+                return@launch
+            }
+            if (data == null) {
+                addLogs("本集已播完，下一集暂时无法自动播放")
+                return@launch
+            }
+            advanceJob = null
+            partTitle = next.title
+            loadPlayUrl(next.aid, next.cid, next.epid, next.seasonId,
+                continuePlayNext = true, prepared = data)
+        }
     }
 
     override fun onCleared() {
+        advanceJob?.cancel()
         loadVideoJob?.cancel()
         subtitleJob?.cancel()
         runCatching { videoPlayer?.pause() }
