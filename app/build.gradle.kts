@@ -71,6 +71,14 @@ android {
             )
             applicationIdSuffix = ".debug"
         }
+        // Release performance for sideloading over a local debug install with the same key.
+        // Keep the production application ID and signing configuration separate.
+        create("optimized") {
+            initWith(getByName("release"))
+            matchingFallbacks.add("release")
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
+        }
         create("r8Test") {
             isMinifyEnabled = true
             proguardFiles(
