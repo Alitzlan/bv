@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -144,31 +143,24 @@ fun <T> LazyListScope.gridItems(
     horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
     itemContent: @Composable BoxScope.(Int, T) -> Unit,
 ) {
-    val size = data.count()
-    val rows = if (size == 0) 0 else 1 + (size - 1) / columnCount
-    items(rows, key = key) { rowIndex ->
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center
-        ) {
-            item {
-                Row(
-                    verticalAlignment = verticalAlignment,
-                    horizontalArrangement = horizontalArrangement,
-                    modifier = modifier
-                ) {
-                    for (columnIndex in 0 until columnCount) {
-                        val itemIndex = rowIndex * columnCount + columnIndex
-                        if (itemIndex < size) {
-                            Box(
-                                modifier = Modifier.weight(1F, fill = true),
-                                propagateMinConstraints = true
-                            ) {
-                                itemContent(itemIndex, data[itemIndex])
-                            }
-                        } else {
-                            Spacer(Modifier.weight(1F, fill = true))
+    val size = data.size
+    val rows = (size + columnCount - 1) / columnCount
+    // Only the column scrolls. Each row always contains exactly columnCount slots.
+    items(rows, key = key, contentType = { "video-grid-row" }) { rowIndex ->
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Row(
+                verticalAlignment = verticalAlignment,
+                horizontalArrangement = horizontalArrangement,
+                modifier = modifier
+            ) {
+                repeat(columnCount) { columnIndex ->
+                    val index = rowIndex * columnCount + columnIndex
+                    if (index < size) {
+                        Box(Modifier.weight(1f), propagateMinConstraints = true) {
+                            itemContent(index, data[index])
                         }
+                    } else {
+                        Spacer(Modifier.weight(1f))
                     }
                 }
             }

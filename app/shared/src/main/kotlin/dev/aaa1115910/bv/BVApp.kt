@@ -1,6 +1,7 @@
 package dev.aaa1115910.bv
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.os.Build
@@ -9,6 +10,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.webkit.WebViewCompat
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
+import coil.memory.MemoryCache
 import de.schnettler.datastore.manager.DataStoreManager
 import dev.aaa1115910.biliapi.http.BiliHttpProxyApi
 import dev.aaa1115910.biliapi.http.util.BiliAppConf
@@ -37,7 +43,30 @@ import org.koin.core.logger.Level
 import org.koin.ksp.generated.module
 import org.slf4j.impl.HandroidLoggerAdapter
 
-class BVApp : Application() {
+class BVApp : Application(), ImageLoaderFactory {
+    override fun newImageLoader(): ImageLoader {
+        val lowRam = getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+        val mib = 1024 * 1024
+        val maxBytes = (Runtime.getRuntime().maxMemory() / 8)
+            .coerceIn(6L * mib, (if (lowRam) 12L else 24L) * mib).toInt()
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this@BVApp)
+                    .maxSizeBytes(maxBytes)
+                    .weakReferencesEnabled(false)
+                    .build()
+            }
+            .bitmapFactoryMaxParallelism(if (lowRam) 1 else 2)
+            .components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .build()
+    }
+
     companion object {
         @SuppressLint("StaticFieldLeak")
         lateinit var context: Context

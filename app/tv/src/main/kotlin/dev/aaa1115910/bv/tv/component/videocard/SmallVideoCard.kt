@@ -1,42 +1,29 @@
 package dev.aaa1115910.bv.tv.component.videocard
 
 import android.content.res.Configuration
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -64,52 +51,12 @@ fun SmallVideoCard(
     onLongClick: () -> Unit = {},
     onFocus: () -> Unit = {}
 ) {
-    var hasFocus by remember { mutableStateOf(false) }
-    val interactionSource = remember { MutableInteractionSource() }
-
-    SmallVideoCardContent(
-        modifier = modifier
-            .onFocusChanged {
-                hasFocus = it.isFocused
-                if (hasFocus) onFocus()
-            },
-        data = data,
-        hasFocus = hasFocus,
-        interactionSource = interactionSource,
-        onClick = onClick,
-        onLongClick = onLongClick,
-        onFocusChanged = {
-            hasFocus = it
-            if (it) onFocus()
-        }
-    )
-}
-
-@Composable
-fun SmallVideoCardContent(
-    modifier: Modifier = Modifier,
-    data: VideoCardData,
-    hasFocus: Boolean,
-    interactionSource: MutableInteractionSource? = null,
-    onClick: () -> Unit = {},
-    onLongClick: () -> Unit = {},
-    onFocusChanged: (Boolean) -> Unit = {}
-) {
-    /*val infoScale by animateFloatAsState(
-        targetValue = if (hasFocus) 1.05f else 1f,
-        animationSpec = spring(),
-        label = "info scale"
-    )*/
-    val infoOffsetY by animateDpAsState(
-        targetValue = if (hasFocus) 8.dp else 0.dp,
-        animationSpec = spring(),
-        label = "info offset y"
-    )
-
     Column(
         modifier = modifier
     ) {
         Card(
+            modifier = Modifier.onFocusChanged { if (it.isFocused) onFocus() },
+            scale = CardDefaults.scale(focusedScale = 1.05f),
             onClick = onClick,
             onLongClick = onLongClick,
             colors = CardDefaults.colors(
@@ -134,9 +81,6 @@ fun SmallVideoCardContent(
         }
 
         CardInfo(
-            modifier = Modifier
-                //.scale(infoScale)
-                .offset(y = infoOffsetY),
             title = data.title,
             upName = data.upName
         )
@@ -233,53 +177,47 @@ fun CardCover(
     danmaku: String,
     time: String
 ) {
-    var width by remember { mutableStateOf(200.dp) }
-    val showInfo by remember { derivedStateOf { width > 160.dp } }
-
-    BoxWithConstraints(
-        modifier = modifier.clip(MaterialTheme.shapes.large),
+    val density = LocalDensity.current.density
+    val size = when {
+        density <= 1.4f -> ImageSize.Cover
+        density <= 2.1f -> ImageSize.TvVideoCardCover
+        else -> ImageSize.SmallVideoCardCover
+    }
+    Box(
+        modifier = modifier.fillMaxWidth().aspectRatio(1.6f),
         contentAlignment = Alignment.BottomCenter
     ) {
-        val boxWithConstraintsScope = this
-        width = boxWithConstraintsScope.maxWidth
-        val shadowAlpha by animateFloatAsState(
-            targetValue = if (showInfo) 0.8f else 0f,
-            label = "shadow alpha"
-        )
-
         AsyncImage(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1.6f)
-                .clip(MaterialTheme.shapes.large),
-            model = cover.resizedImageUrl(ImageSize.SmallVideoCardCover),
+            modifier = Modifier.matchParentSize().drawWithCache {
+                val shadow = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f)),
+                    startY = this.size.height - 48.dp.toPx(),
+                    endY = this.size.height
+                )
+                onDrawWithContent {
+                    drawContent()
+                    if (this.size.width > 160.dp.toPx()) drawRect(shadow)
+                }
+            },
+            model = remember(cover, size) { cover.resizedImageUrl(size) },
             contentDescription = null,
             contentScale = ContentScale.FillBounds
         )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.Black.copy(alpha = shadowAlpha)
-                        )
-                    )
-                )
+        CoverBottomInfo(
+            // Narrow cards omit the statistics. Avoid a BoxWithConstraints subcomposition
+            // and avoid writing snapshot state in the middle of measuring a row.
+            modifier = Modifier.layout { measurable, constraints ->
+                if (constraints.maxWidth <= 160.dp.roundToPx()) {
+                    layout(0, 0) {}
+                } else {
+                    val info = measurable.measure(constraints)
+                    layout(info.width, info.height) { info.place(0, 0) }
+                }
+            },
+            play = play,
+            danmaku = danmaku,
+            time = time
         )
-        AnimatedVisibility(
-            visible = showInfo,
-            enter = fadeIn(),
-            exit = fadeOut()
-        ) {
-            CoverBottomInfo(
-                play = play,
-                danmaku = danmaku,
-                time = time
-            )
-        }
     }
 }
 
@@ -330,36 +268,9 @@ fun SmallVideoCardWithoutFocusPreview() {
         Surface(
             modifier = Modifier.width(300.dp)
         ) {
-            SmallVideoCardContent(
+            SmallVideoCard(
                 modifier = Modifier.padding(20.dp),
                 data = data,
-                hasFocus = false
-            )
-        }
-    }
-}
-
-@Preview
-@Preview(uiMode = Configuration.UI_MODE_NIGHT_YES)
-@Composable
-fun SmallVideoCardWithFocusPreview() {
-    val data = VideoCardData(
-        avid = 0,
-        title = "震惊！太震惊了！真的是太震惊了！我的天呐！真TMD震惊！",
-        cover = "http://i2.hdslb.com/bfs/archive/af17fc07b8f735e822563cc45b7b5607a491dfff.jpg",
-        upName = "bishi",
-        play = 2333,
-        danmaku = 666,
-        time = 2333 * 1000
-    )
-    BVTheme {
-        Surface(
-            modifier = Modifier.width(300.dp)
-        ) {
-            SmallVideoCardContent(
-                modifier = Modifier.padding(20.dp),
-                data = data,
-                hasFocus = true
             )
         }
     }
