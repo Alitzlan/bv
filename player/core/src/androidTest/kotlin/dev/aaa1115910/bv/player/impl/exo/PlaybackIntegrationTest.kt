@@ -7,6 +7,14 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.video.PlaceholderSurface
 import android.os.SystemClock
 import android.view.Surface
+import android.view.SurfaceView
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.test.core.app.ActivityScenario
+import dev.aaa1115910.biliapi.http.entity.danmaku.DanmakuData
+import dev.aaa1115910.bv.player.TvDanmakuView
+import dev.aaa1115910.bv.player.entity.DanmakuType
+import dev.aaa1115910.bv.player.entity.TvDanmakuTimeline
 import androidx.media3.common.PlaybackException
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.aaa1115910.bv.player.PlaybackUrls
@@ -26,7 +34,7 @@ import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Loopback only. The MP4 fixture is 24s of silent, generated ffmpeg testsrc at 96x54. */
+/** Loopback only. 24s of generated ffmpeg testsrc and silence. No external video or network. */
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackIntegrationTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -41,9 +49,17 @@ class PlaybackIntegrationTest {
 
     @Before
     fun start() {
-        val data = instrumentation.context.assets.open("testsrc.mp4").use { it.readBytes() }
+        fun asset(name: String) = instrumentation.context.assets.open(name).use { it.readBytes() }
+        val silentClip = asset("testsrc.mp4")
+        val audio = asset("silence.m4a")
+        val video = asset("video480.mp4")
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
+                val data = when (request.path) {
+                    "/audio" -> audio
+                    "/480" -> video
+                    else -> silentClip
+                }
                 if (request.path == "/offline") return MockResponse().setResponseCode(503)
                 if (request.path == "/interrupted" && interrupted.getAndIncrement() == 0) {
                     return MockResponse().setHeader("Content-Type", "video/mp4")
@@ -53,7 +69,8 @@ class PlaybackIntegrationTest {
                 if (request.path == "/expired") return MockResponse().setResponseCode(403)
                 val offset = request.getHeader("Range")?.substringAfter("=")
                     ?.substringBefore("-")?.toIntOrNull() ?: 0
-                val response = MockResponse().setHeader("Content-Type", "video/mp4")
+                val response = MockResponse()
+                    .setHeader("Content-Type", if (data === audio) "audio/mp4" else "video/mp4")
                     .setHeader("Accept-Ranges", "bytes")
                     .setBody(Buffer().write(data, offset, data.size - offset))
                 if (offset > 0) {
@@ -89,6 +106,70 @@ class PlaybackIntegrationTest {
             Thread.sleep(100)
         }
         assertTrue("No progress past $position, requests ${server.requestCount}", playing)
+    }
+
+    @Test
+    fun separateAudioAndVideoAdvanceTogether() {
+        val dash = PlaybackUrls(listOf(server.url("/480").toString()), listOf(server.url("/audio").toString()))
+        main {
+            player.setStreams(dash) { dash }
+            player.prepare()
+        }
+        waitForPlayback(10_000)
+        main {
+            val exo = player.mPlayer!!
+            assertTrue((exo.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 0)
+            assertTrue((exo.audioDecoderCounters?.renderedOutputBufferCount ?: 0) > 0)
+        }
+    }
+
+    @Test
+    fun surfacePlaybackWithAndWithoutDenseTvComments() {
+        val feed = TvDanmakuTimeline.from(List(12_000) { i ->
+            DanmakuData(i / 500f, 1, 25, 0xffffff, 0, 0, "", i.toLong(), 0, "测试弹幕 $i")
+        })
+        val dash = PlaybackUrls(listOf(server.url("/480").toString()), listOf(server.url("/audio").toString()))
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            lateinit var overlay: TvDanmakuView
+            val draws = AtomicInteger()
+            scenario.onActivity { activity ->
+                val video = SurfaceView(activity)
+                player.mPlayer!!.setVideoSurfaceView(video)
+                overlay = TvDanmakuView(activity) {
+                    draws.incrementAndGet()
+                    player.currentPosition
+                }
+                activity.setContentView(FrameLayout(activity).apply {
+                    addView(video)
+                    addView(overlay)
+                })
+                player.setStreams(dash) { dash }
+                player.prepare()
+            }
+            fun sample(label: String) = main {
+                val counters = player.mPlayer!!.videoDecoderCounters!!
+                counters.ensureUpdated()
+                Log.i("BVPlaybackTest", "$label position=${player.currentPosition} " +
+                    "rendered=${counters.renderedOutputBufferCount} dropped=${counters.droppedBufferCount} " +
+                    "draws=${draws.get()} pssKiB=${Debug.getPss()}")
+            }
+            waitForPlayback(1_000)
+            sample("start")
+            waitForPlayback(8_000)
+            sample("off")
+            main { overlay.bind(feed, listOf(DanmakuType.All), 1f, 1f, true, player.currentPosition) }
+            waitForPlayback(15_000)
+            sample("on")
+            assertTrue("overlay never drawn", draws.get() > 5)
+            main {
+                player.pause()
+                overlay.bind(feed, listOf(DanmakuType.All), 1f, 1f, false, player.currentPosition)
+            }
+            Thread.sleep(400)
+            val paused = draws.get()
+            Thread.sleep(500)
+            assertEquals("overlay still polling after pause", paused, draws.get())
+        }
     }
 
     @Test

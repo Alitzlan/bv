@@ -125,8 +125,8 @@ jobs:
           EOF
           echo "Release signing configured."
 
-      - name: Test playback and long-video assets
-        run: ./gradlew :bili-api:test --tests '*PlaybackAssetsTest' :player:core:testDebugUnitTest
+      - name: Test feed settings, playback and long-video assets
+        run: ./gradlew :bili-api:test --tests '*FeedTest' --tests '*PlaybackAssetsTest' :player:core:testDebugUnitTest
 
       - name: Build APKs
         shell: bash
