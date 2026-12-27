@@ -13,12 +13,13 @@ fun AkDanmakuPlayer(
     modifier: Modifier = Modifier,
     danmakuPlayer: DanmakuPlayer?
 ) {
+    if (danmakuPlayer == null) return
     // The ViewModel owns the engine across Activity configuration changes.
     Box(modifier = modifier.fillMaxSize()) {
         androidx.compose.runtime.key(danmakuPlayer) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
-                factory = { context -> DanmakuView(context).also { danmakuPlayer?.bindView(it) } }
+                factory = { context -> DanmakuView(context).also { danmakuPlayer.bindView(it) } }
             )
         }
     }

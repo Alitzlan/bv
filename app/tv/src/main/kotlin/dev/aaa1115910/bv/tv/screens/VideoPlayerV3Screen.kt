@@ -103,7 +103,7 @@ fun VideoPlayerV3Screen(
         BvPlayer(
             modifier = modifier.fillMaxSize(),
             videoPlayer = playerViewModel.videoPlayer!!,
-            danmakuPlayer = playerViewModel.danmakuPlayer,
+            danmakuTimeline = playerViewModel.tvDanmaku,
             onSendHeartbeat = playerViewModel::uploadHistory,
             onClearBackToHistoryData = { playerViewModel.lastPlayed = 0 },
             onRetry = playerViewModel::retryLoad,

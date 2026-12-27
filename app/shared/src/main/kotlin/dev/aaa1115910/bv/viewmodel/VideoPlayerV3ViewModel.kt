@@ -37,6 +37,7 @@ import dev.aaa1115910.bv.player.AbstractVideoPlayer
 import dev.aaa1115910.bv.player.PlaybackUrls
 import dev.aaa1115910.bv.player.entity.Audio
 import dev.aaa1115910.bv.player.entity.DanmakuType
+import dev.aaa1115910.bv.player.entity.TvDanmakuTimeline
 import dev.aaa1115910.bv.player.entity.PlayMode
 import dev.aaa1115910.bv.player.entity.RequestState
 import dev.aaa1115910.bv.player.entity.Resolution
@@ -96,6 +97,8 @@ class VideoPlayerV3ViewModel(
 
     var videoPlayer: AbstractVideoPlayer? by mutableStateOf(null)
     var danmakuPlayer: DanmakuPlayer? by mutableStateOf(null)
+    var tvDanmaku by mutableStateOf<TvDanmakuTimeline?>(null)
+        private set
     var show by mutableStateOf(false)
 
     var loadState by mutableStateOf(RequestState.Ready)
@@ -160,11 +163,8 @@ class VideoPlayerV3ViewModel(
 
     private fun clearOverlay() {
         maskJob?.cancel()
-        danmakuJob?.cancel()
+        clearDanmaku()
         subtitleJob?.cancel()
-        danmakuPlayer?.pause()
-        danmakuPlayer?.release()
-        danmakuPlayer = null
         danmakuMasks.clear()
         videoShot = null
         availableSubtitle.clear()
@@ -372,31 +372,49 @@ class VideoPlayerV3ViewModel(
         return PlaybackUrls(videos, track?.let { candidates(it.baseUrl, it.backUrl) }.orEmpty())
     }
 
+    private fun clearDanmaku() {
+        danmakuJob?.cancel()
+        danmakuJob = null
+        tvDanmaku = null
+        danmakuPlayer?.pause()
+        danmakuPlayer?.release()
+        danmakuPlayer = null
+    }
+
     fun updateDanmaku(enabled: Boolean) {
-        if (loadState != RequestState.Success) return
         if (!enabled) {
-            danmakuJob?.cancel()
-            danmakuPlayer?.pause()
-            danmakuPlayer?.release()
-            danmakuPlayer = null
-        } else if (danmakuPlayer == null) {
-            // AkDanmaku defaults to 50 MiB, even on devices with a small per-app heap.
+            clearDanmaku()
+            updateMaskPreference(currentDanmakuMask)
+            return
+        }
+        if (loadState != RequestState.Success || danmakuJob?.isActive == true ||
+            tvDanmaku != null || danmakuPlayer != null
+        ) return
+        val cid = currentCid
+        val forTv = tvPlayback
+        if (!forTv) {
+            // AkDanmaku is only used on mobile and defaults to a 50 MiB cache.
             val mib = 1024 * 1024
             DanmakuConfig.CACHE_POOL_MAX_MEMORY_SIZE =
                 (Runtime.getRuntime().maxMemory() / 16).coerceIn(4L * mib, 12L * mib).toInt()
             danmakuPlayer = DanmakuPlayer(SimpleRenderer())
-            val cid = currentCid
-            danmakuJob = viewModelScope.launch(Dispatchers.IO) { loadDanmaku(cid) }
-        } else {
-            return
         }
-        updateMaskPreference(currentDanmakuMask)
+        danmakuJob = viewModelScope.launch(Dispatchers.IO) { loadDanmaku(cid, forTv) }
     }
 
-    private suspend fun loadDanmaku(cid: Long) {
+    private suspend fun loadDanmaku(cid: Long, forTv: Boolean) {
         runCatching {
             val danmakuXmlData = BiliHttpApi.getDanmakuXml(cid = cid, sessData = Prefs.sessData)
-
+            if (forTv) {
+                val timeline = TvDanmakuTimeline.from(danmakuXmlData.data)
+                withContext(Dispatchers.Main) {
+                    tvDanmaku = timeline
+                    addLogs("已加载 ${timeline.cues.size} 条弹幕")
+                    updateMaskPreference(currentDanmakuMask)
+                }
+                return
+            }
+            if (danmakuXmlData.data.isEmpty()) return
             val danmakuItemDataList = danmakuXmlData.data.map {
                 DanmakuItemData(
                     danmakuId = it.dmid,
@@ -558,7 +576,7 @@ class VideoPlayerV3ViewModel(
         currentDanmakuMask = enabled
         maskJob?.cancel()
         danmakuMasks.clear()
-        if (tvPlayback && enabled && danmakuPlayer != null && loadState == RequestState.Success) {
+        if (tvPlayback && enabled && tvDanmaku?.cues?.isNotEmpty() == true && loadState == RequestState.Success) {
             maskJob = viewModelScope.launch(Dispatchers.IO) { updateDanmakuMask() }
         }
     }
