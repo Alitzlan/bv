@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch
  * 改进的请求焦点的方法，失败后等待 100ms 后重试
  */
 fun FocusRequester.requestFocus(scope: CoroutineScope) {
-    scope.launch(Dispatchers.Default) {
+    scope.launch(Dispatchers.Main) {
         runCatching {
             requestFocus()
         }.onFailure {
