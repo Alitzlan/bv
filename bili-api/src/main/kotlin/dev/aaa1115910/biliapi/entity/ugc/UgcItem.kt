@@ -2,7 +2,6 @@ package dev.aaa1115910.biliapi.entity.ugc
 
 import dev.aaa1115910.biliapi.http.entity.home.RcmdIndexData
 import dev.aaa1115910.biliapi.http.entity.home.RcmdTopData
-import dev.aaa1115910.biliapi.util.convertStringTimeToSeconds
 
 data class UgcItem(
     val aid: Long,
@@ -16,34 +15,30 @@ data class UgcItem(
     val idx: Int = -1
 ) {
     companion object {
-        fun fromRcmdItem(rcmdItem: RcmdIndexData.RcmdItem) =
-            UgcItem(
-                aid = rcmdItem.args.aid ?: 0,
-                title = rcmdItem.title!!,
-                cover = rcmdItem.cover!!,
-                author = rcmdItem.args.upName ?: "",
-                play = with(rcmdItem.coverLeftText1) {
-                    runCatching {
-                        if (this!!.endsWith("万")) {
-                            (this.substring(0, this.length - 1).toDouble() * 10000).toInt()
-                        } else {
-                            this.toInt()
-                        }
-                    }.getOrDefault(-1)
-                },
-                danmaku = with(rcmdItem.coverLeftText2) {
-                    if (this == null) return@with -1
-                    runCatching {
-                        if (this.endsWith("万")) {
-                            (this.substring(0, this.length - 1).toDouble() * 10000).toInt()
-                        } else {
-                            this.toInt()
-                        }
-                    }.getOrDefault(-1)
-                },
-                duration = rcmdItem.coverRightText?.convertStringTimeToSeconds() ?: 0,
+        private fun count(text: String?): Int {
+            if (text == null) return -1
+            return when {
+                text.endsWith("万") -> text.dropLast(1).toDoubleOrNull()?.times(10_000)?.toInt()
+                text.endsWith("亿") -> text.dropLast(1).toDoubleOrNull()?.times(100_000_000)?.toInt()
+                else -> text.toIntOrNull()
+            } ?: -1
+        }
+
+        fun fromRcmdItem(rcmdItem: RcmdIndexData.RcmdItem): UgcItem? {
+            if (rcmdItem.cardGoto != "av") return null
+            val aid = rcmdItem.args?.aid ?: rcmdItem.param?.toLongOrNull() ?: return null
+            if (aid <= 0) return null
+            return UgcItem(
+                aid = aid,
+                title = rcmdItem.title?.takeIf { it.isNotBlank() } ?: return null,
+                cover = rcmdItem.cover.orEmpty(),
+                author = rcmdItem.args?.upName.orEmpty(),
+                play = count(rcmdItem.coverLeftText1),
+                danmaku = count(rcmdItem.coverLeftText2),
+                duration = rcmdItem.coverRightText?.let { convertStringTimeToSeconds(it) } ?: 0,
                 idx = rcmdItem.idx
             )
+        }
 
         fun fromRcmdItem(rcmdItem: RcmdTopData.RcmdItem) =
             UgcItem(
@@ -105,9 +100,13 @@ data class UgcItem(
 }
 
 private fun convertStringTimeToSeconds(time: String): Int {
-    val parts = time.split(":")
-    val hours = if (parts.size == 3) parts[0].toInt() else 0
-    val minutes = parts[parts.size - 2].toInt()
-    val seconds = parts[parts.size - 1].toInt()
-    return (hours * 3600) + (minutes * 60) + seconds
+    val parts = time.split(':')
+    if (parts.size !in 2..3) return 0
+    var seconds = 0L
+    for (part in parts) {
+        val value = part.toIntOrNull() ?: return 0
+        seconds = seconds * 60 + value
+        if (value < 0 || seconds > Int.MAX_VALUE) return 0
+    }
+    return seconds.toInt()
 }

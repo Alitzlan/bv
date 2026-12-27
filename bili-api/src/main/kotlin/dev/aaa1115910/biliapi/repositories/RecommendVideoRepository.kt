@@ -81,8 +81,7 @@ class RecommendVideoRepository(
                 accessKey = authRepository.accessToken
             )
                 .getResponseData().items
-                .filter { it.cardGoto == "av" }
-                .map { UgcItem.fromRcmdItem(it) }
+                .mapNotNull { UgcItem.fromRcmdItem(it) }
         }
         val nextPage = when (preferApiType) {
             ApiType.Web -> RecommendPage(
@@ -90,7 +89,7 @@ class RecommendVideoRepository(
             )
 
             ApiType.App -> RecommendPage(
-                nextAppIdx = items.first().idx + 1
+                nextAppIdx = (items.firstOrNull()?.idx?.takeIf { it >= 0 } ?: page.nextAppIdx) + 1
             )
         }
         return RecommendData(

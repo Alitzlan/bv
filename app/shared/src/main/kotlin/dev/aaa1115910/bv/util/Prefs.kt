@@ -243,7 +243,7 @@ object Prefs {
 
     var apiType: ApiType
         get() = runBlocking {
-            ApiType.entries[dsm.getPreferenceFlow(PrefKeys.prefApiTypeRequest).first()]
+            ApiType.fromPreference(dsm.getPreferenceFlow(PrefKeys.prefApiTypeRequest).first())
         }
         set(value) = runBlocking { dsm.editPreference(PrefKeys.prefApiTypeKey, value.ordinal) }
 
@@ -399,7 +399,7 @@ object PrefKeys {
     val prefAlphaRequest = PreferenceRequest(prefAlphaKey, BuildConfig.BUILD_TYPE == "alpha")
     val prefAccessTokenRequest = PreferenceRequest(prefAccessTokenKey, "")
     val prefRefreshTokenRequest = PreferenceRequest(prefRefreshTokenKey, "")
-    val prefApiTypeRequest = PreferenceRequest(prefApiTypeKey, 0)
+    val prefApiTypeRequest = PreferenceRequest(prefApiTypeKey, ApiType.default.ordinal)
     val prefEnabelProxyRequest = PreferenceRequest(prefEnableProxyKey, false)
     val prefProxyHttpServerRequest = PreferenceRequest(prefProxyHttpServerKey, "")
     val prefProxyGRPCServerRequest = PreferenceRequest(prefProxyGRPCServerKey, "")
