@@ -11,9 +11,15 @@ import dev.aaa1115910.bv.player.entity.TvDanmakuTimeline.Cue
 
 /** Draw only the visible TV lanes, using the video clock instead of an independent timer. */
 class TvDanmakuView(context: Context, private val positionMs: () -> Long) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeJoin = Paint.Join.ROUND }
+    // Text metrics and style only change when a comment enters a lane.
+    private class LaneStyle {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+        val outline = Paint()
+        var width = 0f
+        var baseline = 0f
+    }
     private val lanes = arrayOfNulls<Cue>(TvDanmakuTimeline.MAX_LANES)
-    private val widths = FloatArray(lanes.size)
+    private val styles = Array(lanes.size) { LaneStyle() }
     private val redraw = Runnable { invalidate() }
     private var timeline: TvDanmakuTimeline? = null
     private var types = emptyList<DanmakuType>()
@@ -84,8 +90,23 @@ class TvDanmakuView(context: Context, private val positionMs: () -> Long) : View
                 val i = if (cue.type == DanmakuType.Bottom) count - offset - 1 else offset
                 if (lanes[i] != null) continue
                 lanes[i] = cue
+                val style = styles[i]
+                val paint = style.fill
                 paint.textSize = minOf(unit * cue.size, line * 0.8f)
-                widths[i] = paint.measureText(cue.text)
+                paint.textScaleX = 1f
+                paint.color = cue.color
+                style.width = paint.measureText(cue.text)
+                if (cue.type != DanmakuType.Rolling && style.width > width) {
+                    paint.textScaleX = width / style.width
+                    style.width = width.toFloat()
+                }
+                val top = if (cue.type == DanmakuType.Bottom) height - (count - i) * line else i * line
+                style.baseline = top + (line - paint.ascent() - paint.descent()) / 2
+                style.outline.set(paint)
+                style.outline.color = if (cue.color and 0xffffff == 0) Color.WHITE else Color.BLACK
+                style.outline.strokeJoin = Paint.Join.ROUND
+                style.outline.strokeWidth = maxOf(1f, unit * 2)
+                style.outline.style = Paint.Style.STROKE
                 break
             }
         }
@@ -97,28 +118,20 @@ class TvDanmakuView(context: Context, private val positionMs: () -> Long) : View
             val rolling = cue.type == DanmakuType.Rolling
             scrolling = scrolling || rolling
             wakeAt = minOf(wakeAt, cue.startMs + cue.durationMs)
-            paint.textSize = minOf(unit * cue.size, line * 0.8f)
-            paint.textScaleX = if (rolling) 1f else minOf(1f, width / widths[i].coerceAtLeast(1f))
+            val style = styles[i]
             val x = if (rolling) {
-                width - (width + widths[i]) * (now - cue.startMs) / cue.durationMs
-            } else (width - widths[i] * paint.textScaleX) / 2
-            val top = if (cue.type == DanmakuType.Bottom) height - (count - i) * line else i * line
-            val y = top + (line - paint.ascent() - paint.descent()) / 2
-            paint.color = if (cue.color and 0xffffff == 0) Color.WHITE else Color.BLACK
-            paint.alpha = opacity
-            paint.strokeWidth = maxOf(1f, unit * 2)
-            paint.style = Paint.Style.STROKE
-            canvas.drawText(cue.text, x, y, paint)
-            paint.color = cue.color
-            paint.alpha = opacity
-            paint.style = Paint.Style.FILL
-            canvas.drawText(cue.text, x, y, paint)
-            paint.textScaleX = 1f
+                width - (width + style.width) * (now - cue.startMs) / cue.durationMs
+            } else (width - style.width) / 2
+            style.outline.alpha = opacity
+            style.fill.alpha = opacity
+            canvas.drawText(cue.text, x, style.baseline, style.outline)
+            canvas.drawText(cue.text, x, style.baseline, style.fill)
         }
         // Paused, empty and finished timelines have no frame loop. A seek calls bind again.
         if (playing && wakeAt != Long.MAX_VALUE) {
-            val delay = if (scrolling) 30L else ((wakeAt - now) / 2).coerceIn(30, 250)
-            postDelayed(redraw, delay)
+            // Request the next display frame only while text is actually moving.
+            if (scrolling) postOnAnimation(redraw)
+            else postDelayed(redraw, ((wakeAt - now) / 2).coerceIn(30, 250))
         }
     }
 }
