@@ -9,12 +9,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -27,7 +26,7 @@ import dev.aaa1115910.bv.tv.component.videocard.SmallVideoCard
 import dev.aaa1115910.bv.tv.screens.main.ugc.gridItems
 import dev.aaa1115910.bv.viewmodel.home.RecommendViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.androidx.compose.koinViewModel
 
 @Composable
@@ -36,25 +35,30 @@ fun RecommendScreen(
     lazyListState: LazyListState,
     recommendViewModel: RecommendViewModel = koinViewModel()
 ) {
+    VideoFeed(
+        modifier, lazyListState, recommendViewModel.recommendVideoList, recommendViewModel.loading
+    ) { recommendViewModel.loadMore() }
+}
+
+@Composable
+internal fun VideoFeed(
+    modifier: Modifier,
+    lazyListState: LazyListState,
+    videos: SnapshotStateList<UgcItem>,
+    loading: Boolean,
+    loadMore: suspend () -> Unit
+) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var currentFocusedIndex by remember { mutableIntStateOf(0) }
-    val shouldLoadMore by remember {
-        derivedStateOf { currentFocusedIndex + 24 > recommendViewModel.recommendVideoList.size }
-    }
-
-    val onClickVideo: (UgcItem) -> Unit = { ugcItem ->
-        VideoInfoActivity.actionStart(context, ugcItem.aid)
-    }
-
-    //不能直接使用 LaunchedEffect(currentFocusedIndex)，会导致整个页面重组
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore) {
-            scope.launch(Dispatchers.IO) {
-                recommendViewModel.loadMore()
-                //加载完成后重置shouldLoadMore为false，避免如果加载失败后无法重新加载
-                currentFocusedIndex = -100
-            }
+    val requestPage by rememberUpdatedState(loadMore)
+    // Observe row boundaries outside composition. Only request another page when
+    // three rows remain, including after a small App API page.
+    LaunchedEffect(lazyListState, videos) {
+        snapshotFlow {
+            val size = videos.size
+            val last = lazyListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            size.takeIf { it == 0 || (last >= 0 && (last + 1) * 4 + 12 >= it) }
+        }.collect { nearEnd ->
+            if (nearEnd != null) withContext(Dispatchers.IO) { requestPage() }
         }
     }
 
@@ -63,30 +67,32 @@ fun RecommendScreen(
         state = lazyListState
     ) {
         gridItems(
-            data = recommendViewModel.recommendVideoList,
+            data = videos.toList(),
             columnCount = 4,
             modifier = Modifier
                 .width(880.dp)
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(24.dp),
-            itemContent = { index, item ->
-                SmallVideoCard(
-                    data = VideoCardData(
+            itemContent = { _, item ->
+                val card = remember(item) {
+                    VideoCardData(
                         avid = item.aid,
                         title = item.title,
                         cover = item.cover,
-                        play = with(item.play) { if (this == -1) null else this },
-                        danmaku = with(item.danmaku) { if (this == -1) null else this },
+                        play = item.play,
+                        danmaku = item.danmaku,
                         upName = item.author,
                         time = item.duration * 1000L
-                    ),
-                    onClick = { onClickVideo(item) },
-                    onFocus = { currentFocusedIndex = index }
+                    )
+                }
+                SmallVideoCard(
+                    data = card,
+                    onClick = { VideoInfoActivity.actionStart(context, item.aid) }
                 )
             }
         )
 
-        if (recommendViewModel.loading)
+        if (loading)
             item {
                 Box(
                     modifier = Modifier.fillMaxSize(),

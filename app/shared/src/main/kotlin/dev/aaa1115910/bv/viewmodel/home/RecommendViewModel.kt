@@ -10,12 +10,12 @@ import dev.aaa1115910.biliapi.entity.ugc.UgcItem
 import dev.aaa1115910.biliapi.repositories.RecommendVideoRepository
 import dev.aaa1115910.bv.BVApp
 import dev.aaa1115910.bv.util.Prefs
-import dev.aaa1115910.bv.util.addAllWithMainContext
 import dev.aaa1115910.bv.util.fError
-import dev.aaa1115910.bv.util.fInfo
 import dev.aaa1115910.bv.util.toast
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.koin.android.annotation.KoinViewModel
 
@@ -26,57 +26,48 @@ class RecommendViewModel(
     private val logger = KotlinLogging.logger {}
     val recommendVideoList = mutableStateListOf<UgcItem>()
 
-    private var nextPage = RecommendPage()
+    private val pageRequest = Mutex()
+    @Volatile private var nextPage = RecommendPage()
     var refreshing by mutableStateOf(true)
     var loading by mutableStateOf(false)
+        private set
 
-    suspend fun loadMore(
-        beforeAppendData: () -> Unit = {}
-    ) {
-        var loadCount = 0
-        val maxLoadMoreCount = 3
-        if (!loading) {
-            if (recommendVideoList.size == 0) {
-                // first load data
-                while (recommendVideoList.size < 24 && loadCount < maxLoadMoreCount) {
-                    val emptyFun: () -> Unit = {}
-                    loadData(beforeAppendData = if (loadCount == 0) beforeAppendData else emptyFun)
-                    if (loadCount != 0) logger.fInfo { "Load more recommend videos because items too less" }
-                    loadCount++
+    suspend fun loadMore(beforeAppendData: () -> Unit = {}) {
+        if (!pageRequest.tryLock()) return
+        try {
+            loading = true
+            val apiType = Prefs.apiType
+            val maxPages = if (recommendVideoList.isEmpty()) 3 else 1
+            for (index in 0 until maxPages) {
+                val page = nextPage
+                val result = recommendVideoRepository.getRecommendVideos(
+                    page = page, preferApiType = apiType
+                )
+                val continueLoading = withContext(Dispatchers.Main.immediate) {
+                    if (nextPage !== page) return@withContext false
+                    if (index == 0) beforeAppendData()
+                    nextPage = result.nextPage
+                    recommendVideoList.addAll(result.items)
+                    recommendVideoList.size < 24 && result.items.isNotEmpty()
                 }
-            } else {
-                val emptyFun: () -> Unit = {}
-                loadData(beforeAppendData = if (loadCount == 0) beforeAppendData else emptyFun)
+                if (!continueLoading) break
             }
-        }
-    }
-
-    private suspend fun loadData(
-        beforeAppendData: () -> Unit
-    ) {
-        loading = true
-        logger.fInfo { "Load more recommend videos" }
-        runCatching {
-            val recommendData = recommendVideoRepository.getRecommendVideos(
-                page = nextPage,
-                preferApiType = Prefs.apiType
-            )
-            beforeAppendData()
-            nextPage = recommendData.nextPage
-            recommendVideoList.addAllWithMainContext(recommendData.items)
-        }.onFailure {
-            logger.fError { "Load recommend video list failed: ${it.stackTraceToString()}" }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logger.fError { "Load recommend videos failed: ${error.message}" }
             withContext(Dispatchers.Main) {
-                "加载推荐视频失败: ${it.localizedMessage}".toast(BVApp.context)
+                "加载推荐视频失败: ${error.localizedMessage}".toast(BVApp.context)
             }
+        } finally {
+            loading = false
+            pageRequest.unlock()
         }
-        loading = false
     }
 
     fun clearData() {
         recommendVideoList.clear()
         resetPage()
-        loading = false
     }
 
     fun resetPage() {

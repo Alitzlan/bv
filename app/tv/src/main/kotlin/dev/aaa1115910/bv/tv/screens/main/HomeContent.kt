@@ -75,17 +75,8 @@ fun HomeContent(
         }
     }
 
-    //启动时刷新数据
+    // Each feed loads only when its tab is actually composed.
     LaunchedEffect(Unit) {
-        scope.launch(Dispatchers.IO) {
-            recommendViewModel.loadMore()
-        }
-        scope.launch(Dispatchers.IO) {
-            popularViewModel.loadMore()
-        }
-        scope.launch(Dispatchers.IO) {
-            dynamicViewModel.loadMoreVideo()
-        }
         scope.launch(Dispatchers.IO) {
             userViewModel.updateUserInfo()
         }
@@ -133,20 +124,12 @@ fun HomeContent(
                 isLargePadding = !focusOnContent && currentListOnTop,
                 onSelectedChanged = { nav ->
                     selectedTab = nav as HomeTopNavItem
-                    when (nav) {
-                        HomeTopNavItem.Recommend -> {}
-                        HomeTopNavItem.Popular -> {}
-                        HomeTopNavItem.Dynamics -> {
-                            if (!dynamicViewModel.loadingVideo && dynamicViewModel.isLogin && dynamicViewModel.dynamicVideoList.isEmpty()) {
-                                scope.launch(Dispatchers.IO) { dynamicViewModel.loadMoreVideo() }
-                            }
-                        }
-                    }
                 },
                 onClick = { nav ->
                     when (nav) {
                         HomeTopNavItem.Recommend -> {
                             logger.fInfo { "clear recommend data" }
+                            if (recommendViewModel.loading) return@TopNav
                             recommendViewModel.clearData()
                             logger.fInfo { "reload recommend data" }
                             scope.launch(Dispatchers.IO) { recommendViewModel.loadMore() }
@@ -154,6 +137,7 @@ fun HomeContent(
 
                         HomeTopNavItem.Popular -> {
                             logger.fInfo { "clear popular data" }
+                            if (popularViewModel.loading) return@TopNav
                             popularViewModel.clearData()
                             logger.fInfo { "reload popular data" }
                             scope.launch(Dispatchers.IO) { popularViewModel.loadMore() }
