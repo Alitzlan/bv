@@ -1,6 +1,17 @@
 package dev.aaa1115910.bv.player
 
+data class PlaybackUrls(val video: List<String>, val audio: List<String>) {
+    init { require(video.isNotEmpty() || audio.isNotEmpty()) }
+
+    fun at(attempt: Int): Pair<String?, String?> =
+        video.getOrNull(attempt % video.size.coerceAtLeast(1)) to
+            audio.getOrNull(attempt % audio.size.coerceAtLeast(1))
+}
+
 abstract class AbstractVideoPlayer {
+    abstract val playRequested: Boolean
+    abstract fun setStreams(urls: PlaybackUrls, refresh: suspend () -> PlaybackUrls)
+
     /** 播放器事件回调 */
     protected var mPlayerEventListener: VideoPlayerListener? = null
 

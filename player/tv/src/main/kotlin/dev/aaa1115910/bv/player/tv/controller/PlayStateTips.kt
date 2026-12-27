@@ -153,10 +153,10 @@ fun PlayErrorTip(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "播放器正在抽风",
+                text = "播放失败",
                 style = MaterialTheme.typography.titleLarge
             )
-            Text(text = " _(:з」∠)_")
+            Text(text = "按确认键重试")
             Spacer(modifier = Modifier.height(12.dp))
             Text(text = "错误信息：${exception.message}")
         }

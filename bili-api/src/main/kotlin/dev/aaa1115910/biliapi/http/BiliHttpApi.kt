@@ -5,7 +5,7 @@ import dev.aaa1115910.biliapi.entity.pgc.PgcType
 import dev.aaa1115910.biliapi.http.BiliHttpApi.getRegionDynamic
 import dev.aaa1115910.biliapi.http.entity.BiliResponse
 import dev.aaa1115910.biliapi.http.entity.BiliResponseWithoutData
-import dev.aaa1115910.biliapi.http.entity.danmaku.DanmakuData
+import dev.aaa1115910.biliapi.http.entity.danmaku.DanmakuXml
 import dev.aaa1115910.biliapi.http.entity.danmaku.DanmakuResponse
 import dev.aaa1115910.biliapi.http.entity.dynamic.DynamicData
 import dev.aaa1115910.biliapi.http.entity.dynamic.DynamicDetailData
@@ -82,15 +82,17 @@ import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
-import io.ktor.client.statement.readRawBytes
 import io.ktor.http.Parameters
 import io.ktor.http.URLProtocol
 import io.ktor.serialization.kotlinx.json.json
-import io.ktor.utils.io.InternalAPI
+import io.ktor.utils.io.readAvailable
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import io.ktor.utils.io.jvm.javaio.toInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -99,7 +101,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 import org.jsoup.nodes.Document
-import javax.xml.parsers.DocumentBuilderFactory
 
 @Suppress("SpellCheckingInspection")
 object BiliHttpApi {
@@ -300,38 +301,14 @@ object BiliHttpApi {
         cid: Long,
         sessData: String = ""
     ): DanmakuResponse {
-        val xmlChannel = client.get("/x/v1/dm/list.so") {
+        return client.prepareGet("/x/v1/dm/list.so") {
             parameter("oid", cid)
             header("Cookie", "SESSDATA=$sessData;")
-        }.bodyAsChannel()
-
-        val dbFactory = DocumentBuilderFactory.newInstance()
-        val dBuilder = dbFactory.newDocumentBuilder()
-        val doc = withContext(Dispatchers.IO) {
-            dBuilder.parse(xmlChannel.toInputStream())
+        }.execute { response ->
+            withContext(Dispatchers.IO) {
+                response.bodyAsChannel().toInputStream().use(DanmakuXml::parse)
+            }
         }
-        doc.documentElement.normalize()
-
-        val chatServer = doc.getElementsByTagName("chatserver").item(0).textContent
-        val chatId = doc.getElementsByTagName("chatid").item(0).textContent.toLong()
-        val maxLimit = doc.getElementsByTagName("maxlimit").item(0).textContent.toInt()
-        val state = doc.getElementsByTagName("state").item(0).textContent.toInt()
-        val realName = doc.getElementsByTagName("real_name").item(0).textContent.toInt()
-        val source = runCatching {
-            doc.getElementsByTagName("source").item(0).textContent
-        }.getOrDefault("")
-
-        val data = mutableListOf<DanmakuData>()
-        val danmakuNodes = doc.getElementsByTagName("d")
-
-        for (i in 0 until danmakuNodes.length) {
-            val danmakuNode = danmakuNodes.item(i)
-            val p = danmakuNode.attributes.item(0).textContent
-            val text = danmakuNode.textContent
-            data.add(DanmakuData.fromString(p, text))
-        }
-
-        return DanmakuResponse(chatServer, chatId, maxLimit, state, realName, source, data)
     }
 
     /**
@@ -1204,7 +1181,6 @@ object BiliHttpApi {
      *
      * 如果请求中包含了 [highlight]，在返回的结果中 [KeywordSuggest.Result.tag] 的 name 会包含高亮的 html 标签
      */
-    @OptIn(InternalAPI::class)
     suspend fun getKeywordSuggest(
         term: String,
         mainVer: String = "v1",
@@ -1222,7 +1198,7 @@ object BiliHttpApi {
             parameter("main_ver", mainVer)
             highlight?.let { parameter("highlight", it) }
             parameter("buvid", buvid)
-        }.readRawBytes().toString(Charsets.UTF_8)
+        }.bodyAsText()
         val keywordSuggest = json.decodeFromString<KeywordSuggest>(responseText)
         val result = json.decodeFromJsonElement<KeywordSuggest.Result>(keywordSuggest.result!!)
         keywordSuggest.suggests.addAll(result.tag)
@@ -1612,7 +1588,18 @@ object BiliHttpApi {
     )
 
     suspend fun download(url: String): ByteArray {
-        return client.get(url).readRawBytes()
+        return client.get(url).body<ByteArray>()
+    }
+
+    // Stream optional assets. A normal client.get caches the entire response before returning.
+    suspend fun downloadTo(url: String, output: OutputStream, limit: Int) {
+        client.streamAsset(url, output, limit)
+    }
+
+    suspend fun downloadLimited(url: String, limit: Int): ByteArray {
+        val output = ByteArrayOutputStream()
+        downloadTo(url, output, limit)
+        return output.toByteArray()
     }
 
     suspend fun getWebVideoShot(
@@ -1805,4 +1792,22 @@ enum class SeasonIndexType(val id: Int) {
 
 private fun checkToken(accessKey: String?, sessData: String?) {
     require(accessKey != null || sessData != null) { "accessKey and sessData cannot be null at the same time" }
+}
+
+internal suspend fun HttpClient.streamAsset(url: String, output: OutputStream, limit: Int) {
+    require(limit >= 0)
+    val absoluteUrl = if (url.startsWith("//")) "https:$url" else url
+    prepareGet(absoluteUrl).execute { response ->
+        check(response.status.value in 200..299) { "Asset HTTP ${response.status.value}" }
+        val channel = response.bodyAsChannel()
+        val block = ByteArray(16 * 1024)
+        var remaining = limit
+        while (true) {
+            val count = channel.readAvailable(block)
+            if (count == -1) break
+            require(count <= remaining) { "Asset exceeds $limit bytes" }
+            output.write(block, 0, count)
+            remaining -= count
+        }
+    }
 }

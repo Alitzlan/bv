@@ -2,9 +2,7 @@ package dev.aaa1115910.bv.util
 
 import dev.aaa1115910.bv.BVApp
 import io.github.oshai.kotlinlogging.KotlinLogging
-import java.io.BufferedReader
 import java.io.File
-import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -35,9 +33,6 @@ object LogCatcherUtil {
 
     fun logLogcat(manual: Boolean = false) {
         runCatching {
-            val process = Runtime.getRuntime().exec("logcat -t 10000 -v threadtime")
-            val reader = BufferedReader(InputStreamReader(process.inputStream))
-
             val logDir = File(BVApp.context.filesDir, LOG_DIR)
             if (!logDir.exists()) logDir.mkdir()
 
@@ -45,18 +40,20 @@ object LogCatcherUtil {
             logFile.createNewFile()
             logger.info { "Log file: $logFile" }
 
-            with(logFile.writer()) {
-                writeDeviceInfo()
-                writeAppInfo()
-                appendLine("======== Logs ========")
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    appendLine(line)
+            val process = Runtime.getRuntime().exec("logcat -t 2000 -v threadtime")
+            try {
+                process.inputStream.bufferedReader().use { reader ->
+                    logFile.writer().use { writer ->
+                        writer.writeDeviceInfo()
+                        writer.writeAppInfo()
+                        writer.appendLine("======== Logs ========")
+                        reader.forEachLine { writer.appendLine(it) }
+                    }
                 }
-                flush()
-                close()
-                reader.close()
+            } finally {
+                process.destroy()
             }
+            clearOldLogFiles()
         }.onFailure {
             logger.error(it) { "write log to file failed" }
         }

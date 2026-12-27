@@ -155,14 +155,6 @@ object Prefs {
             dsm.editPreference(PrefKeys.prefDefaultVideoCodecKey, value.ordinal)
         }
 
-    var enableFirebaseCollection: Boolean
-        get() = runBlocking {
-            dsm.getPreferenceFlow(PrefKeys.prefEnabledFirebaseCollectionRequest).first()
-        }
-        set(value) = runBlocking {
-            dsm.editPreference(PrefKeys.prefEnabledFirebaseCollectionKey, value)
-        }
-
     var incognitoMode: Boolean
         get() = runBlocking { dsm.getPreferenceFlow(PrefKeys.prefIncognitoModeRequest).first() }
         set(value) = runBlocking { dsm.editPreference(PrefKeys.prefIncognitoModeKey, value) }
@@ -340,7 +332,6 @@ object PrefKeys {
     val prefDefaultDanmakuTypesKey = stringPreferencesKey("ddts")
     val prefDefaultDanmakuAreaKey = floatPreferencesKey("dda")
     val prefDefaultVideoCodecKey = intPreferencesKey("dvc")
-    val prefEnabledFirebaseCollectionKey = booleanPreferencesKey("efc")
     val prefIncognitoModeKey = booleanPreferencesKey("im")
     val prefDefaultSubtitleFontSizeKey = intPreferencesKey("dsfs")
     val prefDefaultSubtitleBackgroundOpacityKey = floatPreferencesKey("dsbo")
@@ -387,8 +378,6 @@ object PrefKeys {
     val prefDefaultDanmakuAreaRequest = PreferenceRequest(prefDefaultDanmakuAreaKey, 1f)
     val prefDefaultVideoCodecRequest =
         PreferenceRequest(prefDefaultVideoCodecKey, VideoCodec.AVC.ordinal)
-    val prefEnabledFirebaseCollectionRequest =
-        PreferenceRequest(prefEnabledFirebaseCollectionKey, true)
     val prefIncognitoModeRequest = PreferenceRequest(prefIncognitoModeKey, false)
     val prefDefaultSubtitleFontSizeRequest = PreferenceRequest(prefDefaultSubtitleFontSizeKey, 24)
     val prefDefaultSubtitleBackgroundOpacityRequest =

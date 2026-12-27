@@ -8,7 +8,11 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import dev.aaa1115910.bv.repository.UserRepository
@@ -18,8 +22,7 @@ import dev.aaa1115910.bv.tv.screens.user.lock.UnlockUserScreen
 import dev.aaa1115910.bv.ui.theme.BVTheme
 import dev.aaa1115910.bv.util.NetworkUtil
 import io.github.oshai.kotlinlogging.KotlinLogging
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import org.koin.android.ext.android.inject
 
 class MainActivity : ComponentActivity() {
@@ -35,7 +38,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-            val scope = rememberCoroutineScope()
+            var retryNetwork by remember { mutableStateOf(false) }
             var isCheckingNetwork by remember { mutableStateOf(true) }
             var isCheckingUserLock by remember { mutableStateOf(true) }
             val isChecking by remember {
@@ -52,15 +55,26 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) {
-                scope.launch(Dispatchers.Default) {
-                    isMainlandChina = NetworkUtil.isMainlandChina()
-                    isCheckingNetwork = false
+                while (true) {
+                    val result = NetworkUtil.isMainlandChina()
                     keepSplashScreen = false
+                    if (result != null) {
+                        isMainlandChina = result
+                        isCheckingNetwork = false
+                        retryNetwork = false
+                        break
+                    }
+                    retryNetwork = true
+                    delay(5_000)
                 }
             }
 
             BVTheme {
-                if (isChecking) {
+                if (retryNetwork) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("网络暂不可用，正在重试…")
+                    }
+                } else if (isChecking) {
                     //避免在检查网络的期间加载屏幕内容，导致检查完毕后显示屏幕内容时出现初始焦点未成功设置的问题
                 } else if (isMainlandChina) {
                     RegionBlockScreen()

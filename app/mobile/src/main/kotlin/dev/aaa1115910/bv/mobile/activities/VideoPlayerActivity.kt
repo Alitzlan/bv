@@ -7,9 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
-import androidx.lifecycle.lifecycleScope
-import com.kuaishou.akdanmaku.render.SimpleRenderer
-import com.kuaishou.akdanmaku.ui.DanmakuPlayer
+import androidx.lifecycle.viewModelScope
 import dev.aaa1115910.biliapi.entity.ApiType
 import dev.aaa1115910.biliapi.http.BiliHttpApi
 import dev.aaa1115910.bv.R
@@ -17,17 +15,19 @@ import dev.aaa1115910.bv.entity.PlayerType
 import dev.aaa1115910.bv.mobile.screen.VideoPlayerScreen
 import dev.aaa1115910.bv.mobile.theme.BVMobileTheme
 import dev.aaa1115910.bv.player.VideoPlayerOptions
+import dev.aaa1115910.bv.player.entity.RequestState
 import dev.aaa1115910.bv.player.impl.exo.ExoPlayerFactory
 import dev.aaa1115910.bv.util.Prefs
 import dev.aaa1115910.bv.util.fInfo
-import dev.aaa1115910.bv.util.toast
 import dev.aaa1115910.bv.viewmodel.CommentViewModel
 import dev.aaa1115910.bv.viewmodel.VideoPlayerV3ViewModel
 import dev.aaa1115910.bv.viewmodel.video.VideoDetailViewModel
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
 class VideoPlayerActivity : ComponentActivity() {
@@ -61,12 +61,15 @@ class VideoPlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         initVideoPlayer()
-        initDanmakuPlayer()
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             BVMobileTheme {
                 VideoPlayerScreen(
-                    windowSizeClass = windowSizeClass
+                    windowSizeClass = windowSizeClass,
+                    onRetry = {
+                        if (playerViewModel.currentCid == 0L) parseIntent()
+                        else playerViewModel.retryLoad()
+                    }
                 )
             }
         }
@@ -89,14 +92,7 @@ class VideoPlayerActivity : ComponentActivity() {
             PlayerType.Media3 -> ExoPlayerFactory().create(this, options)
         }
         playerViewModel.videoPlayer = videoPlayer
-        //TODO 还没处理旋转后的一些判断，就先放这了
         parseIntent()
-    }
-
-    private fun initDanmakuPlayer() {
-        if (playerViewModel.danmakuPlayer != null) return
-        logger.fInfo { "initDanmakuPlayer" }
-        playerViewModel.danmakuPlayer = DanmakuPlayer(SimpleRenderer())
     }
 
     private fun parseIntent() {
@@ -106,54 +102,50 @@ class VideoPlayerActivity : ComponentActivity() {
         val epid = intent.getIntExtra("epid", 0)
         val seasonId = intent.getIntExtra("seasonId", 0)
 
-        lifecycleScope.launch(Dispatchers.IO) {
-            if (aid == 0L && cid == 0L) {
-                runCatching {
-                    val acid = BiliHttpApi.getAidCidByEpid(epid)!!
-                    aid = acid.first
-                    cid = acid.second
-                }.onFailure {
-                    logger.fInfo { "get avid & cid by epid failed: ${it.stackTraceToString()}" }
-                    withContext(Dispatchers.Main) {
-                        it.message?.toast(this@VideoPlayerActivity)
+        // Keep resolving the first episode across rotation, without retaining this Activity.
+        val player = playerViewModel
+        val detail = videoDetailViewModel
+        val comments = commentViewModel
+        player.fromSeason = fromSeason
+        player.loadState = RequestState.Doing
+        player.errorMessage = ""
+        player.viewModelScope.launch {
+            try {
+                val resolved = withTimeoutOrNull(20_000) {
+                    withContext(Dispatchers.IO) {
+                        if (aid == 0L && cid == 0L) {
+                            val ids = checkNotNull(BiliHttpApi.getAidCidByEpid(epid)) { "找不到该剧集" }
+                            aid = ids.first
+                            cid = ids.second
+                        }
+                        detail.loadDetail(aid, fromSeason)
+                        checkNotNull(detail.videoDetail) { "未获取到视频详情" }
                     }
-                }
-            }
-
-            commentViewModel.commentType = 1
-            commentViewModel.commentId = aid
-
-            runCatching {
-                videoDetailViewModel.loadDetail(aid, fromSeason)
-            }.onFailure {
-                withContext(Dispatchers.Main) {
-                    it.message?.toast(this@VideoPlayerActivity)
-                }
-            }
-            runCatching {
-                playerViewModel.fromSeason = fromSeason
-                playerViewModel.loadPlayUrl(
-                    avid = videoDetailViewModel.videoDetail?.aid ?: 0,
-                    cid = videoDetailViewModel.videoDetail?.cid ?: 0,
+                } ?: error("获取视频详情超时")
+                comments.commentType = 1
+                comments.commentId = resolved.aid
+                player.loadPlayUrl(
+                    avid = resolved.aid,
+                    cid = cid.takeIf { it > 0 } ?: resolved.cid,
                     epid = epid.takeIf { it != 0 },
                     seasonId = seasonId.takeIf { it != 0 }
                 )
-            }.onFailure {
-                withContext(Dispatchers.Main) {
-                    it.message?.toast(this@VideoPlayerActivity)
-                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                player.errorMessage = error.localizedMessage ?: "获取视频详情失败"
+                player.loadState = RequestState.Failed
             }
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        playerViewModel.videoPlayer?.release()
+    override fun onResume() {
+        super.onResume()
+        playerViewModel.setForeground(true)
     }
 
     override fun onPause() {
         super.onPause()
-        playerViewModel.videoPlayer?.pause()
-        playerViewModel.danmakuPlayer?.pause()
+        playerViewModel.setForeground(false)
     }
 }

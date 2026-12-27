@@ -32,9 +32,9 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import dev.aaa1115910.biliapi.entity.video.VideoShot
 import dev.aaa1115910.bv.player.tv.VideoSeekBar
-import dev.aaa1115910.bv.player.util.getImage
-import dev.aaa1115910.bv.util.fInfo
-import io.github.oshai.kotlinlogging.KotlinLogging
+import dev.aaa1115910.bv.player.util.VideoShotLoader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 @Composable
 fun VideoShot(
@@ -46,39 +46,36 @@ fun VideoShot(
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
-    val logger = KotlinLogging.logger {}
-
-    var bitmap by remember { mutableStateOf(ImageBitmap(1, 1)) }
-    var screenWidth by remember { mutableStateOf(0.dp) }
-    var coercedImageOffset by remember { mutableStateOf(0.dp) }
+    val loader = remember(videoShot) { VideoShotLoader(videoShot) }
+    val tile = videoShot.tileAt(position / 1000)
+    var bitmap by remember(videoShot) { mutableStateOf<ImageBitmap?>(null) }
     var imageWidth by remember { mutableStateOf(0.dp) }
 
-    LaunchedEffect(position, imageWidth) {
-        logger.fInfo { "update progress preview image at $position" }
-        if (!view.isInEditMode) {
-            bitmap = videoShot.getImage(position.toInt() / 1000).asImageBitmap()
+    LaunchedEffect(loader, tile) {
+        if (tile == null || view.isInEditMode) return@LaunchedEffect
+        delay(80) // Coalesce repeated remote key presses.
+        bitmap = try {
+            loader.load(tile)?.asImageBitmap()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null // Preview failures must not interrupt playback.
         }
-        val baseOffset = -imageWidth / 2
-        val imageOffset = baseOffset + screenWidth * (position.toFloat() / duration.toFloat())
-        coercedImageOffset =
-            imageOffset.coerceIn(0.dp + coercedOffset, screenWidth - imageWidth - coercedOffset)
     }
-
-//    if (view.isInEditMode) {
-//        Text("offset: ${coercedImageOffset.value}")
-//        Text("image width: ${imageWidth.value}")
-//    }
+    val image = bitmap ?: if (view.isInEditMode) ImageBitmap(1, 1) else return
     BoxWithConstraints(
         modifier = modifier.fillMaxWidth()
     ) {
-        screenWidth = this.maxWidth
+        val fraction = (position.toFloat() / duration.coerceAtLeast(1)).coerceIn(0f, 1f)
+        val coercedImageOffset = (maxWidth * fraction - imageWidth / 2)
+            .coerceIn(coercedOffset, maxOf(coercedOffset, maxWidth - imageWidth - coercedOffset))
         VideoShotImage(
             modifier = Modifier
                 .offset(x = coercedImageOffset)
                 .onSizeChanged {
                     imageWidth = with(density) { it.width.toDp() }
                 },
-            bitmap = bitmap
+            bitmap = image
         )
     }
 }

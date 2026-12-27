@@ -11,7 +11,6 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
-import okhttp3.internal.toLongOrDefault
 
 data class DynamicData(
     val dynamics: List<DynamicItem>,
@@ -111,7 +110,7 @@ data class DynamicItem(
             val dynamicType = DynamicType.fromWebValue(item.type)
             val dynamicItem = DynamicItem(
                 id = item.idStr,
-                commentId = item.basic.commentIdStr.toLongOrDefault(0),
+                commentId = item.basic.commentIdStr.toLongOrNull() ?: 0L,
                 commentType = item.basic.commentType,
                 type = dynamicType,
                 author = DynamicAuthorModule.fromModuleAuthor(item.modules.moduleAuthor),
@@ -168,7 +167,7 @@ data class DynamicItem(
             }
             val dynamicItem = DynamicItem(
                 id = item.extend.dynIdStr,
-                commentId = item.extend.businessId.toLongOrDefault(0),
+                commentId = item.extend.businessId.toLongOrNull() ?: 0L,
                 commentType = commentType,
                 // item.extend.rType 总是为 0
                 //commentType = item.extend.rType,

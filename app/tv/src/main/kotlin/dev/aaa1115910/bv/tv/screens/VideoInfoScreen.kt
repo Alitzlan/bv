@@ -99,6 +99,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
+import androidx.tv.material3.Button
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.compose.rememberAsyncImagePainter
@@ -146,6 +147,7 @@ import dev.aaa1115910.bv.util.toast
 import dev.aaa1115910.bv.viewmodel.video.VideoDetailViewModel
 import dev.aaa1115910.bv.viewmodel.video.VideoInfoState
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -176,6 +178,7 @@ fun VideoInfoScreen(
     var lastPlayedTime by remember { mutableIntStateOf(0) }
 
     var tip by remember { mutableStateOf("Loading") }
+    var detailAttempt by remember { mutableIntStateOf(0) }
     var fromSeason by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
     var proxyArea by remember { mutableStateOf(ProxyArea.MainLand) }
@@ -347,13 +350,13 @@ fun VideoInfoScreen(
         videoInfoRepository.videoList.addAll(partVideoList)
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(detailAttempt) {
         if (intent.hasExtra("aid")) {
             val aid = intent.getLongExtra("aid", 170001)
             fromSeason = intent.getBooleanExtra("fromSeason", false)
             proxyArea = ProxyArea.entries[intent.getIntExtra("proxyArea", 0)]
-            //获取视频信息
-            scope.launch(Dispatchers.IO) {
+            // Keep this request scoped to the current attempt and screen.
+            withContext(Dispatchers.IO) {
                 if (proxyArea != ProxyArea.MainLand) {
                     runCatching {
                         val seasonId = BiliPlusHttpApi.getSeasonIdByAvid(aid)
@@ -398,6 +401,7 @@ fun VideoInfoScreen(
                         context.finish()
                     }
                 }.onFailure {
+                    if (it is CancellationException) throw it
                     val errorMessage = it.localizedMessage
                     val isVideoNotFound = when (Prefs.apiType) {
                         ApiType.Web -> errorMessage == "啥都木有"
@@ -406,7 +410,11 @@ fun VideoInfoScreen(
 
                     logger.fInfo { "Get video info failed: ${it.stackTraceToString()}" }
                     if (!isVideoNotFound || !Prefs.enableProxy) {
-                        tip = it.localizedMessage ?: "未知错误"
+                        tip = if (errorMessage.equals("request was banned", ignoreCase = true)) {
+                            "视频服务拒绝了本次请求，请稍后重试"
+                        } else {
+                            errorMessage ?: "视频详情加载失败"
+                        }
                         return@onFailure
                     }
                     videoDetailViewModel.state = VideoInfoState.Loading
@@ -493,10 +501,22 @@ fun VideoInfoScreen(
                         .align(Alignment.Center),
                 )
             } else {
-                Text(
+                val retryFocus = remember { FocusRequester() }
+                Column(
                     modifier = Modifier.align(Alignment.Center),
-                    text = tip
-                )
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    Text(text = tip)
+                    Button(
+                        modifier = Modifier.focusRequester(retryFocus),
+                        onClick = {
+                            tip = "Loading"
+                            detailAttempt++
+                        }
+                    ) { Text("重新加载") }
+                }
+                LaunchedEffect(retryFocus) { retryFocus.requestFocus() }
             }
         }
     } else {

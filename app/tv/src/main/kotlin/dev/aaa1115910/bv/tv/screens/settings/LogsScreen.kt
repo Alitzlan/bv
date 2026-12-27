@@ -1,11 +1,6 @@
 package dev.aaa1115910.bv.tv.screens.settings
 
-import android.content.Context
 import android.content.res.Configuration
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.net.wifi.WifiManager
-import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -22,7 +16,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,15 +34,16 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.Text
 import dev.aaa1115910.bv.R
-import dev.aaa1115910.bv.network.HttpServer
 import dev.aaa1115910.bv.ui.theme.BVTheme
 import dev.aaa1115910.bv.util.LogCatcherUtil
 import dev.aaa1115910.bv.util.swapList
 import dev.aaa1115910.bv.util.toast
-import dev.aaa1115910.m3qrcode.MaterialShapeQr
+import androidx.compose.foundation.focusable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.Inet4Address
-import java.net.NetworkInterface
+import java.io.RandomAccessFile
 
 @Composable
 fun LogsScreen(
@@ -58,54 +52,27 @@ fun LogsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var host by remember { mutableStateOf("x.x.x.x") }
-    var port by remember { mutableIntStateOf(0) }
-
     val logs = remember { mutableStateListOf<File>() }
     var currentSelectFile by remember { mutableStateOf<File?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf("") }
 
-    var qrContent by remember { mutableStateOf("") }
-
-    val updateQRCode = {
-        val url = "http://$host:$port/api/logs/${currentSelectFile?.name}"
-        qrContent = url
-    }
-
-    @Suppress("DEPRECATION")
-    val getIpAddress: () -> String = {
-        val connectivityManager =
-            context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val isWifi: Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val s = connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)
-            s?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        } else {
-            val networkInfo = connectivityManager.activeNetworkInfo
-            networkInfo?.type == ConnectivityManager.TYPE_WIFI
-        }
-
-        var ip = ""
-        if (isWifi) {
-            val wifiManager =
-                context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            val wifiInfo = wifiManager.connectionInfo
-            val ipNum = wifiInfo.ipAddress
-            ip =
-                "${ipNum and 0xFF}.${ipNum shr 8 and 0xFF}.${ipNum shr 16 and 0xFF}.${ipNum shr 24 and 0xFF}"
-        } else {
-            val en = NetworkInterface.getNetworkInterfaces()
-            while (en.hasMoreElements()) {
-                val intf = en.nextElement()
-                val enumIpAddr = intf.inetAddresses
-                while (ip == "" && enumIpAddr.hasMoreElements()) {
-                    val inetAddress = enumIpAddr.nextElement()
-                    if (!inetAddress.isLoopbackAddress && inetAddress is Inet4Address) {
-                        ip = inetAddress.getHostAddress() ?: ""
-                        break
-                    }
+    LaunchedEffect(currentSelectFile) {
+        preview = ""
+        val file = currentSelectFile ?: return@LaunchedEffect
+        preview = withContext(Dispatchers.IO) {
+            try {
+                RandomAccessFile(file, "r").use { input ->
+                    val length = minOf(32_768L, input.length()).toInt()
+                    input.seek(input.length() - length)
+                    val bytes = ByteArray(length)
+                    input.readFully(bytes)
+                    bytes.toString(Charsets.UTF_8)
                 }
+            } catch (_: java.io.IOException) {
+                ""
             }
         }
-        ip
     }
 
     val updateLogs = {
@@ -115,26 +82,25 @@ fun LogsScreen(
         logs.swapList(newLogs)
     }
 
-    LaunchedEffect(Unit) {
-        host = getIpAddress()
-        port = HttpServer.server?.engine?.resolvedConnectors()?.first()?.port ?: 0
-
-        updateLogs()
-    }
+    LaunchedEffect(Unit) { updateLogs() }
 
     LogsScreenContent(
         modifier = modifier,
-        qrContent = qrContent,
-        clearQrContent = { qrContent = "" },
+        preview = preview,
+        clearPreview = { currentSelectFile = null },
         logs = logs,
-        onFocusLogFile = { file ->
-            currentSelectFile = file
-            updateQRCode()
-        },
+        onFocusLogFile = { currentSelectFile = it },
         onClickCreateLog = {
-            LogCatcherUtil.logLogcat(manual = true)
-            "Log created".toast(context)
-            updateLogs()
+            if (!saving) scope.launch {
+                saving = true
+                try {
+                    withContext(Dispatchers.IO) { LogCatcherUtil.logLogcat(manual = true) }
+                    "已保存至本机".toast(context)
+                    updateLogs()
+                } finally {
+                    saving = false
+                }
+            }
         }
     )
 }
@@ -143,8 +109,8 @@ fun LogsScreen(
 @Composable
 fun LogsScreenContent(
     modifier: Modifier = Modifier,
-    qrContent: String,
-    clearQrContent: () -> Unit,
+    preview: String,
+    clearPreview: () -> Unit,
     logs: List<File>,
     onFocusLogFile: (File) -> Unit,
     onClickCreateLog: () -> Unit
@@ -192,7 +158,7 @@ fun LogsScreenContent(
                     item {
                         CreateLogItem(
                             modifier = Modifier.focusRequester(focusRequester),
-                            onFocus = clearQrContent,
+                            onFocus = clearPreview,
                             onClick = onClickCreateLog
                         )
                     }
@@ -223,14 +189,14 @@ fun LogsScreenContent(
                     .fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                if (qrContent.isNotBlank()) {
-                    MaterialShapeQr(
-                        modifier = Modifier.size(240.dp),
-                        content = qrContent
-                    )
+                if (preview.isNotBlank()) {
+                    val lines = remember(preview) { preview.lines().asReversed() }
+                    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp).focusable()) {
+                        items(lines) { Text(text = it, fontSize = 12.sp) }
+                    }
                 } else {
                     Text(
-                        text = stringResource(R.string.log_qr_code_empty),
+                        text = stringResource(R.string.log_preview_empty),
                     )
                 }
             }
@@ -311,8 +277,8 @@ fun LogItemPreview() {
 private fun LogsScreenContentPreview() {
     BVTheme {
         LogsScreenContent(
-            qrContent = "",
-            clearQrContent = {},
+            preview = "",
+            clearPreview = {},
             logs = listOf(
                 File("logs_manual_3202-11-11_08:16:23.log"),
                 File("logs_crash_3202-11-11_08:16:23.log")

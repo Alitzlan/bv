@@ -40,6 +40,7 @@ import dev.aaa1115910.bv.player.entity.LocalVideoPlayerSeekData
 import dev.aaa1115910.bv.player.entity.LocalVideoPlayerStateData
 import dev.aaa1115910.bv.player.entity.LocalVideoPlayerVideoInfoData
 import dev.aaa1115910.bv.player.entity.PlayMode
+import dev.aaa1115910.bv.player.entity.RequestState
 import dev.aaa1115910.bv.player.entity.Resolution
 import dev.aaa1115910.bv.player.entity.VideoAspectRatio
 import dev.aaa1115910.bv.player.entity.VideoCodec
@@ -51,9 +52,7 @@ import dev.aaa1115910.bv.player.entity.VideoPlayerStateData
 import dev.aaa1115910.bv.player.mobile.controller.BvPlayerController
 import dev.aaa1115910.bv.util.countDownTimer
 import io.github.oshai.kotlinlogging.KotlinLogging
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import java.util.Calendar
 
 @Composable
@@ -64,9 +63,9 @@ fun BvPlayer(
     onExitFullScreen: () -> Unit,
     onBack: () -> Unit,
     onClearBackToHistoryData: () -> Unit,
-    onChangeResolution: (Resolution, afterChange: suspend () -> Unit) -> Unit,
-    onChangeVideoCodec: (VideoCodec, afterChange: suspend () -> Unit) -> Unit,
-    onChangeAudio: (Audio, afterChange: suspend () -> Unit) -> Unit,
+    onChangeResolution: (Resolution) -> Unit,
+    onChangeVideoCodec: (VideoCodec) -> Unit,
+    onChangeAudio: (Audio) -> Unit,
     onChangeSpeed: (Float) -> Unit,
     onToggleDanmaku: (Boolean) -> Unit,
     onEnabledDanmakuTypesChange: (List<DanmakuType>) -> Unit,
@@ -74,14 +73,13 @@ fun BvPlayer(
     onDanmakuScaleChange: (Float) -> Unit,
     onDanmakuAreaChange: (Float) -> Unit,
     onPlayModeChange: (PlayMode) -> Unit,
+    onRetry: () -> Unit,
     onLoadNextVideo: () -> Unit,
     onLoadNewVideo: (VideoListItem) -> Unit,
     videoPlayer: AbstractVideoPlayer,
     danmakuPlayer: DanmakuPlayer?
 ) {
     val logger = KotlinLogging.logger("BvPlayer")
-    // 直接调用 danmakuPlayer 会始终为 null
-    var mDanmakuPlayer: DanmakuPlayer? by remember { mutableStateOf(null) }
 
     val videoPlayerConfigData = LocalVideoPlayerConfigData.current
     val videoPlayerDanmakuMaskData = LocalVideoPlayerDanmakuMasksData.current
@@ -150,19 +148,19 @@ fun BvPlayer(
             dataFilter = listOf(typeFilter)
         )
         danmakuConfig.updateFilter()
-        mDanmakuPlayer?.updateConfig(danmakuConfig)
+        danmakuPlayer?.updateConfig(danmakuConfig)
     }
 
     val updateDanmakuConfigTypeFilter: () -> Unit = {
         updateEnabledDanmakuTypeFilter(videoPlayerConfigData.currentDanmakuEnabledList)
         danmakuConfig.updateFilter()
-        mDanmakuPlayer?.updateConfig(danmakuConfig)
+        danmakuPlayer?.updateConfig(danmakuConfig)
     }
 
     val toggleDanmakuEnabled: (Boolean) -> Unit = { enabled ->
         updateEnabledDanmakuTypeFilter(if (enabled) videoPlayerConfigData.currentDanmakuEnabledList else listOf())
         danmakuConfig.updateFilter()
-        mDanmakuPlayer?.updateConfig(danmakuConfig)
+        danmakuPlayer?.updateConfig(danmakuConfig)
     }
 
     val updateDanmakuConfig: () -> Unit = {
@@ -170,7 +168,7 @@ fun BvPlayer(
             retainerPolicy = RETAINER_BILIBILI,
             textSizeScale = videoPlayerConfigData.currentDanmakuScale,
         )
-        mDanmakuPlayer?.updateConfig(danmakuConfig)
+        danmakuPlayer?.updateConfig(danmakuConfig)
     }
 
     val updateVideoAspectRatio: () -> Unit = {
@@ -197,27 +195,29 @@ fun BvPlayer(
         override fun onError(error: Exception) {
             println("onError: $error")
             isError = true
-            exception = error.cause as Exception?
+            isBuffering = false
+            exception = error.cause as? Exception ?: error
         }
 
         override fun onReady() {
             logger.info { "onReady" }
             isError = false
+            isBuffering = false
             exception = null
             initDanmakuConfig()
 
             updateVideoAspectRatio()
-            videoPlayer.start()
 
             //reset default play speed
             logger.info { "Reset default play speed: ${videoPlayerConfigData.currentVideoSpeed}" }
             videoPlayer.speed = videoPlayerConfigData.currentVideoSpeed
-            mDanmakuPlayer?.updatePlaySpeed(videoPlayerConfigData.currentVideoSpeed)
+            danmakuPlayer?.updatePlaySpeed(videoPlayerConfigData.currentVideoSpeed)
         }
 
         override fun onPlay() {
             logger.info { "onPlay" }
-            mDanmakuPlayer?.start()
+            danmakuPlayer?.seekTo(videoPlayer.currentPosition)
+            danmakuPlayer?.start()
             isPlaying = true
             isBuffering = false
             updateBackToHistory()
@@ -225,19 +225,20 @@ fun BvPlayer(
 
         override fun onPause() {
             logger.info { "onPause" }
-            mDanmakuPlayer?.pause()
+            danmakuPlayer?.pause()
             isPlaying = false
         }
 
         override fun onBuffering() {
             logger.info { "onBuffering" }
+            isError = false
             isBuffering = true
-            mDanmakuPlayer?.pause()
+            danmakuPlayer?.pause()
         }
 
         override fun onEnd() {
             logger.info { "onEnd" }
-            mDanmakuPlayer?.pause()
+            danmakuPlayer?.pause()
             isPlaying = false
             //if (!Prefs.incognitoMode) sendHeartbeat()
 
@@ -246,15 +247,15 @@ fun BvPlayer(
 
         override fun onIdle() {
             logger.info { "onIdle" }
-            mDanmakuPlayer?.pause()
+            danmakuPlayer?.pause()
         }
 
         override fun onSeekBack(seekBackIncrementMs: Long) {
-            mDanmakuPlayer?.seekTo(currentPosition)
+            danmakuPlayer?.seekTo(currentPosition)
         }
 
         override fun onSeekForward(seekForwardIncrementMs: Long) {
-            mDanmakuPlayer?.seekTo(currentPosition)
+            danmakuPlayer?.seekTo(currentPosition)
         }
 
     }
@@ -267,7 +268,31 @@ fun BvPlayer(
     }
 
     LaunchedEffect(danmakuPlayer) {
-        mDanmakuPlayer = danmakuPlayer
+        if (danmakuPlayer != null) {
+            initDanmakuConfig()
+            danmakuPlayer.updatePlaySpeed(videoPlayerConfigData.currentVideoSpeed)
+            if (videoPlayer.isPlaying) {
+                danmakuPlayer.seekTo(videoPlayer.currentPosition)
+                danmakuPlayer.start()
+            }
+        }
+    }
+
+    LaunchedEffect(videoPlayerLoadStateData) {
+        when (videoPlayerLoadStateData.loadState) {
+            RequestState.Doing -> {
+                isError = false
+                isBuffering = true
+                exception = null
+            }
+            RequestState.Failed -> {
+                isBuffering = false
+                exception = Exception(videoPlayerLoadStateData.errorMessage)
+                isError = true
+            }
+            RequestState.Done -> isBuffering = false
+            else -> Unit
+        }
     }
 
     DisposableEffect(Unit) {
@@ -286,6 +311,7 @@ fun BvPlayer(
         )
         onDispose {
             clockRefreshTimer?.cancel()
+            hideBackToHistoryTimer?.cancel()
         }
     }
 
@@ -302,13 +328,13 @@ fun BvPlayer(
         ),
         LocalVideoPlayerStateData provides VideoPlayerStateData(
             isPlaying = isPlaying,
-            isBuffering = isBuffering,
+            isBuffering = isBuffering && videoPlayer.playRequested,
             isError = isError,
             exception = exception,
             showBackToHistory = showBackToHistory
         ),
         LocalVideoPlayerDebugInfoData provides VideoPlayerDebugInfoData(
-            debugInfo = videoPlayer.debugInfo
+            debugInfo = if (videoPlayerConfigData.showPlayerDebugInfo) videoPlayer.debugInfo else ""
         ),
     ) {
         BvPlayerController(
@@ -317,44 +343,23 @@ fun BvPlayer(
             onEnterFullScreen = onEnterFullScreen,
             onExitFullScreen = onExitFullScreen,
             onBack = onBack,
-            onPlay = { videoPlayer.start() },
+            onPlay = {
+                if (videoPlayerLoadStateData.loadState == RequestState.Failed) onRetry()
+                else videoPlayer.start()
+            },
             onPause = { videoPlayer.pause() },
             onSeekToPosition = { position ->
-                mDanmakuPlayer?.seekTo(position)
-                mDanmakuPlayer?.pause()
                 videoPlayer.seekTo(position)
+                danmakuPlayer?.seekTo(position)
+                if (!videoPlayer.isPlaying) danmakuPlayer?.pause()
             },
-            onChangeResolution = {
-                val currentTime = currentPosition
-                onChangeResolution(it) {
-                    withContext(Dispatchers.Main) {
-                        videoPlayer.seekTo(currentTime)
-                        videoPlayer.start()
-                    }
-                }
-            },
-            onChangeVideoCodec = {
-                val currentTime = currentPosition
-                onChangeVideoCodec(it) {
-                    withContext(Dispatchers.Main) {
-                        videoPlayer.seekTo(currentTime)
-                        videoPlayer.start()
-                    }
-                }
-            },
-            onChangeAudio = {
-                val currentTime = currentPosition
-                onChangeAudio(it) {
-                    withContext(Dispatchers.Main) {
-                        videoPlayer.seekTo(currentTime)
-                        videoPlayer.start()
-                    }
-                }
-            },
+            onChangeResolution = onChangeResolution,
+            onChangeVideoCodec = onChangeVideoCodec,
+            onChangeAudio = onChangeAudio,
             onChangeSpeed = { speed ->
                 onChangeSpeed(speed)
                 videoPlayer.speed = speed
-                mDanmakuPlayer?.updatePlaySpeed(speed)
+                danmakuPlayer?.updatePlaySpeed(speed)
             },
             onToggleDanmaku = { enabled ->
                 toggleDanmakuEnabled(enabled)
@@ -362,7 +367,7 @@ fun BvPlayer(
             },
             onEnabledDanmakuTypesChange = { enabledDanmakuTypes ->
                 onEnabledDanmakuTypesChange(enabledDanmakuTypes)
-                updateDanmakuConfigTypeFilter()
+                if (enabledDanmakuTypes.isNotEmpty()) updateDanmakuConfigTypeFilter()
             },
             onDanmakuOpacityChange = onDanmakuOpacityChange,
             onDanmakuScaleChange = { scale ->
@@ -386,7 +391,7 @@ fun BvPlayer(
                 modifier = Modifier
                     .alpha(videoPlayerConfigData.currentDanmakuOpacity)
                     .fillMaxHeight(videoPlayerConfigData.currentDanmakuArea),
-                danmakuPlayer = mDanmakuPlayer
+                danmakuPlayer = danmakuPlayer
             )
         }
     }

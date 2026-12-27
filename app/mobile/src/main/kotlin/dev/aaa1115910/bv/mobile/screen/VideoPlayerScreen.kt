@@ -131,7 +131,8 @@ fun VideoPlayerScreen(
     commentVideModel: CommentViewModel = koinViewModel(),
     seasonVideModel: SeasonViewModel = koinViewModel(),
     videoDetailViewModel: VideoDetailViewModel = koinViewModel(),
-    windowSizeClass: WindowSizeClass
+    windowSizeClass: WindowSizeClass,
+    onRetry: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -306,37 +307,21 @@ fun VideoPlayerScreen(
                                 isVideoFullscreen = false
                             },
                             onBack = { (context as Activity).finish() },
-                            onChangeResolution = { code, afterChange ->
-                                scope.launch(Dispatchers.IO) {
-                                    playerViewModel.currentQuality = code
-                                    playerViewModel.playQuality(code)
-                                    afterChange()
-                                }
-                            },
-                            onChangeVideoCodec = { codec, afterChange ->
-                                scope.launch(Dispatchers.IO) {
-                                    playerViewModel.currentVideoCodec = codec
-                                    playerViewModel.playQuality(codec = codec)
-                                    afterChange()
-                                }
-                            },
-                            onChangeAudio = { audio, afterChange ->
-                                scope.launch(Dispatchers.IO) {
-                                    playerViewModel.currentAudio = audio
-                                    playerViewModel.playQuality(audio = audio)
-                                    afterChange()
-                                }
-                            },
+                            onChangeResolution = { playerViewModel.changeTrack(qn = it) },
+                            onChangeVideoCodec = { playerViewModel.changeTrack(codec = it) },
+                            onChangeAudio = { playerViewModel.changeTrack(audio = it) },
                             onChangeSpeed = { speed ->
                                 playerViewModel.currentPlaySpeed = speed
                                 Prefs.defaultPlaySpeed = speed
                             },
                             onToggleDanmaku = { enabled ->
                                 playerViewModel.currentDanmakuEnabled = enabled
+                                playerViewModel.updateDanmaku(enabled && playerViewModel.currentDanmakuTypes.isNotEmpty())
                                 Prefs.defaultDanmakuEnabled = enabled
                             },
                             onEnabledDanmakuTypesChange = { types ->
                                 playerViewModel.currentDanmakuTypes.swapList(types)
+                                playerViewModel.updateDanmaku(playerViewModel.currentDanmakuEnabled && types.isNotEmpty())
                             },
                             onDanmakuOpacityChange = { opacity ->
                                 playerViewModel.currentDanmakuOpacity = opacity
@@ -354,6 +339,7 @@ fun VideoPlayerScreen(
                                 playerViewModel.currentPlayMode = playMode
                                 Prefs.defaultPlayMode = playMode
                             },
+                            onRetry = onRetry,
                             onLoadNextVideo = playerViewModel::playNextVideo,
                             onLoadNewVideo = { videoListItem ->
                                 logger.fInfo { "on load new video: $videoListItem" }

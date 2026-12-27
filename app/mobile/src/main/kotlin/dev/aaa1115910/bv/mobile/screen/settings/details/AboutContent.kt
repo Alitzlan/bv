@@ -61,9 +61,9 @@ fun AboutContent(
             )
             textPreference(
                 title = "项目地址",
-                summary = "https://github.com/aaa1115910/bv",
+                summary = "https://github.com/Alitzlan/bv",
                 onClick = {
-                    val url = "https://github.com/aaa1115910/bv"
+                    val url = "https://github.com/Alitzlan/bv"
                     val intent = Intent(Intent.ACTION_VIEW, url.toUri())
                     context.startActivity(intent)
                 }

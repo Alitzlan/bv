@@ -17,7 +17,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -34,6 +33,7 @@ import com.kuaishou.akdanmaku.ecs.component.filter.TypeFilter
 import com.kuaishou.akdanmaku.ext.RETAINER_BILIBILI
 import com.kuaishou.akdanmaku.ui.DanmakuPlayer
 import dev.aaa1115910.biliapi.entity.danmaku.DanmakuMaskFrame
+import dev.aaa1115910.biliapi.entity.danmaku.DanmakuMaskSegment
 import dev.aaa1115910.biliapi.entity.video.Subtitle
 import dev.aaa1115910.bv.player.AbstractVideoPlayer
 import dev.aaa1115910.bv.player.AkDanmakuPlayer
@@ -67,30 +67,28 @@ import dev.aaa1115910.bv.util.countDownTimer
 import dev.aaa1115910.bv.util.fInfo
 import dev.aaa1115910.bv.util.formatHourMinSec
 import dev.aaa1115910.bv.util.ifElse
-import dev.aaa1115910.bv.util.timeTask
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
-import java.util.Timer
-import kotlin.math.max
+import kotlinx.coroutines.delay
 
 @Composable
 fun BvPlayer(
     modifier: Modifier = Modifier,
     videoPlayer: AbstractVideoPlayer,
     danmakuPlayer: DanmakuPlayer?,
-    onSendHeartbeat: suspend (Int) -> Unit,
+    onSendHeartbeat: (Int) -> Unit,
     onClearBackToHistoryData: () -> Unit,
+    onRetry: () -> Unit,
     onLoadNextVideo: () -> Unit,
     onExit: () -> Unit,
     onLoadNewVideo: (VideoListItem) -> Unit,
-    onResolutionChange: (Resolution, afterChange: suspend () -> Unit) -> Unit,
-    onCodecChange: (VideoCodec, afterChange: suspend () -> Unit) -> Unit,
+    onResolutionChange: (Resolution) -> Unit,
+    onCodecChange: (VideoCodec) -> Unit,
     onAspectRatioChange: (VideoAspectRatio) -> Unit,
     onPlaySpeedChange: (Float) -> Unit,
-    onAudioChange: (Audio, afterChange: suspend () -> Unit) -> Unit,
+    onAudioChange: (Audio) -> Unit,
     onDanmakuSwitchChange: (List<DanmakuType>) -> Unit,
     onDanmakuSizeChange: (Float) -> Unit,
     onDanmakuOpacityChange: (Float) -> Unit,
@@ -102,7 +100,6 @@ fun BvPlayer(
     onSubtitleBottomPadding: (Dp) -> Unit,
     onPlayModeChange: (PlayMode) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     val logger = KotlinLogging.logger("BvPlayer")
     //val tvVideoPlayerData = LocalTvVideoPlayerData.current
     val videoPlayerConfigData = LocalVideoPlayerConfigData.current
@@ -114,8 +111,6 @@ fun BvPlayer(
 
     val focusRequester = remember { FocusRequester() }
 
-    // 直接调用 danmakuPlayer 会始终为 null
-    var mDanmakuPlayer: DanmakuPlayer? by remember { mutableStateOf(null) }
 
     var showLogs by remember { mutableStateOf(false) }
     var showBackToHistory by remember { mutableStateOf(false) }
@@ -181,7 +176,7 @@ fun BvPlayer(
         )
         danmakuConfig.updateFilter()
         logger.info { "Init danmaku config: $danmakuConfig" }
-        mDanmakuPlayer?.updateConfig(danmakuConfig)
+        danmakuPlayer?.updateConfig(danmakuConfig)
     }
 
     val updateDanmakuConfigTypeFilter: () -> Unit = {
@@ -203,7 +198,7 @@ fun BvPlayer(
         }
         logger.info { "Update danmaku type filters: ${typeFilter.filterSet}" }
         danmakuConfig.updateFilter()
-        mDanmakuPlayer?.updateConfig(danmakuConfig)
+        danmakuPlayer?.updateConfig(danmakuConfig)
     }
 
     val updateDanmakuConfig: () -> Unit = {
@@ -212,7 +207,7 @@ fun BvPlayer(
             textSizeScale = videoPlayerConfigData.currentDanmakuScale,
         )
         logger.info { "Update danmaku config: $danmakuConfig" }
-        mDanmakuPlayer?.updateConfig(danmakuConfig)
+        danmakuPlayer?.updateConfig(danmakuConfig)
     }
 
     val updateVideoAspectRatio: () -> Unit = {
@@ -225,15 +220,9 @@ fun BvPlayer(
     }
 
     val sendHeartbeat: () -> Unit = {
-        scope.launch(Dispatchers.IO) {
-            val time = withContext(Dispatchers.Main) {
-                val currentTime = (videoPlayer.currentPosition.coerceAtLeast(0L) / 1000).toInt()
-                val totalTime = (videoPlayer.duration.coerceAtLeast(0L) / 1000).toInt()
-                //播放完后上报的时间应为 -1
-                if (currentTime >= totalTime) -1 else currentTime
-            }
-            onSendHeartbeat(time)
-        }
+        val position = videoPlayer.currentPosition.coerceAtLeast(0L)
+        val total = videoPlayer.duration
+        if (total > 0) onSendHeartbeat(if (position >= total) -1 else (position / 1000).toInt())
     }
 
     // updateBackToHistory() 中使用 videoPlayerHistoryData.lastPlayed 无法获取到新值
@@ -267,12 +256,14 @@ fun BvPlayer(
         override fun onError(error: Exception) {
             logger.info { "onError: $error" }
             isError = true
-            exception = error.cause as Exception?
+            isBuffering = false
+            exception = error.cause as? Exception ?: error
         }
 
         override fun onReady() {
             logger.info { "onReady" }
             isError = false
+            isBuffering = false
             exception = null
             initDanmakuConfig()
             updateVideoAspectRatio()
@@ -280,12 +271,13 @@ fun BvPlayer(
             //reset default play speed
             logger.info { "Reset default play speed: ${videoPlayerConfigData.currentVideoSpeed}" }
             videoPlayer.speed = videoPlayerConfigData.currentVideoSpeed
-            mDanmakuPlayer?.updatePlaySpeed(videoPlayerConfigData.currentVideoSpeed)
+            danmakuPlayer?.updatePlaySpeed(videoPlayerConfigData.currentVideoSpeed)
         }
 
         override fun onPlay() {
             logger.info { "onPlay" }
-            mDanmakuPlayer?.start()
+            danmakuPlayer?.seekTo(videoPlayer.currentPosition)
+            danmakuPlayer?.start()
             logger.info { "danmakuplayer null? ${danmakuPlayer == null}" }
             isPlaying = true
             isBuffering = false
@@ -294,21 +286,22 @@ fun BvPlayer(
 
         override fun onPause() {
             logger.info { "onPause" }
-            mDanmakuPlayer?.pause()
+            danmakuPlayer?.pause()
             isPlaying = false
         }
 
         override fun onBuffering() {
             logger.info { "onBuffering" }
+            isError = false
             isBuffering = true
-            mDanmakuPlayer?.pause()
+            danmakuPlayer?.pause()
         }
 
         override fun onEnd() {
             logger.info { "onEnd" }
-            mDanmakuPlayer?.pause()
+            danmakuPlayer?.pause()
             isPlaying = false
-            if (!videoPlayerConfigData.incognitoMode) sendHeartbeat()
+            if (!videoPlayerConfigData.incognitoMode) onSendHeartbeat(-1)
 
             onLoadNextVideo()
         }
@@ -318,11 +311,11 @@ fun BvPlayer(
         }
 
         override fun onSeekBack(seekBackIncrementMs: Long) {
-            mDanmakuPlayer?.seekTo(currentPosition)
+            danmakuPlayer?.seekTo(currentPosition)
         }
 
         override fun onSeekForward(seekForwardIncrementMs: Long) {
-            mDanmakuPlayer?.seekTo(currentPosition)
+            danmakuPlayer?.seekTo(currentPosition)
         }
     }
 
@@ -331,112 +324,72 @@ fun BvPlayer(
     }
 
     LaunchedEffect(danmakuPlayer) {
-        logger.debug { "update mDanmakuPlayer" }
-        mDanmakuPlayer = danmakuPlayer
+        if (danmakuPlayer != null) {
+            initDanmakuConfig()
+            danmakuPlayer.updatePlaySpeed(videoPlayerConfigData.currentVideoSpeed)
+            if (videoPlayer.isPlaying) {
+                danmakuPlayer.seekTo(videoPlayer.currentPosition)
+                danmakuPlayer.start()
+            }
+        }
     }
 
-    LaunchedEffect(videoPlayerLoadStateData.loadState) {
+    LaunchedEffect(videoPlayerLoadStateData) {
         when (videoPlayerLoadStateData.loadState) {
-            RequestState.Ready -> {}
-            RequestState.Doing -> {}
-            RequestState.Done -> {}
-            RequestState.Success -> {}
+            RequestState.Doing -> {
+                isError = false
+                isBuffering = true
+                exception = null
+            }
             RequestState.Failed -> {
+                isBuffering = false
                 exception = Exception(videoPlayerLoadStateData.errorMessage)
                 isError = true
             }
+            RequestState.Done -> isBuffering = false
+            else -> Unit
         }
     }
 
-    DisposableEffect(Unit) {
-        val updateSeekTimer = timeTask(0, 100, "updateSeekTimer", false) {
-            scope.launch { updateSeek() }
-        }
-        onDispose {
-            updateSeekTimer.cancel()
+    LaunchedEffect(videoPlayer) {
+        while (true) {
+            updateSeek()
+            delay(if (videoPlayer.isPlaying) 200 else 500)
         }
     }
 
-    DisposableEffect(Unit) {
-        var updateSeekTimer: Timer? = null
-        var resetTimer: ((Long) -> Unit)? = null
-
-        val updateMask: suspend () -> Unit = {
-            val currentPosition = currentPosition
-            val danmakuMasks = videoPlayerDanmakuMaskData.danmakuMasks.firstOrNull {
-                currentPosition in it.range
-            }?.frames?.firstOrNull { currentPosition in it.range }
-            withContext(Dispatchers.Main) { currentDanmakuMaskFrame = danmakuMasks }
-
-            if (currentDanmakuMaskFrame != null) {
-                resetTimer?.invoke(
-                    max(currentDanmakuMaskFrame!!.range.last - currentPosition + 3, 20)
-                )
-            } else {
-                resetTimer?.invoke(2000)
-            }
-        }
-
-        val timerTask: () -> Unit = {
-            val currentPosition = currentPosition
-            scope.launch(Dispatchers.IO) {
-                if (videoPlayerDanmakuMaskData.danmakuMasks.isNotEmpty()) {
-                    if (currentDanmakuMaskFrame == null) {
-                        //当前无蒙版
-                        updateMask()
-                    } else if (currentPosition !in currentDanmakuMaskFrame!!.range) {
-                        //当前蒙版过期
-                        updateMask()
-                    } else {
-                        //正常情况下不会在未过期时运行到此代码块，除非是卡顿等情况
-                        if (isPlaying) {
-                            //重新计时
-                            val delay =
-                                max(currentDanmakuMaskFrame!!.range.last - currentPosition + 3, 20)
-                            resetTimer?.invoke(delay)
-                        } else {
-                            //暂停中。。。
-                            resetTimer?.invoke(2000)
-                        }
+    val masks = videoPlayerDanmakuMaskData.danmakuMasks
+    LaunchedEffect(videoPlayer, masks.firstOrNull(), videoPlayerConfigData.currentDanmakuMask) {
+        currentDanmakuMaskFrame = null
+        if (!videoPlayerConfigData.currentDanmakuMask || masks.isEmpty()) return@LaunchedEffect
+        var active: DanmakuMaskSegment? = null
+        var frames = emptyList<DanmakuMaskFrame>()
+        while (true) {
+            val position = videoPlayer.currentPosition
+            if (active?.range?.contains(position) != true) {
+                active = masks.firstOrNull { position in it.range }
+                val segment = active
+                frames = withContext(Dispatchers.IO) {
+                    try {
+                        segment?.frames.orEmpty()
+                    } catch (_: Exception) {
+                        emptyList()
                     }
-                } else {
-                    //定期检查是否有蒙版
-                    withContext(Dispatchers.Main) { currentDanmakuMaskFrame = null }
-                    resetTimer?.invoke(2000)
                 }
             }
-        }
-
-        resetTimer = { delay ->
-            updateSeekTimer = timeTask(delay, "updateDanmakuMask", false) {
-                timerTask()
-            }
-        }
-        resetTimer.invoke(0)
-
-        onDispose {
-            updateSeekTimer?.cancel()
+            val frame = frames.firstOrNull { position in it.range }
+            currentDanmakuMaskFrame = frame
+            val remaining = ((frame?.range?.last ?: position + 200) - position)
+            delay(if (isPlaying) (remaining / videoPlayer.speed).toLong().coerceIn(30, 250) else 300)
         }
     }
 
-    DisposableEffect(Unit) {
-        var sendHeartbeatTimer: Timer? = null
-        if (!videoPlayerConfigData.incognitoMode) {
-            sendHeartbeatTimer = timeTask(
-                delay = 5000,
-                period = 15000,
-                tag = "sendHeartbeatTimer"
-            ) {
-                scope.launch(Dispatchers.Main) {
-                    if (videoPlayer.isPlaying) sendHeartbeat()
-                }
-            }
-        }
-        onDispose {
-            if (!videoPlayerConfigData.incognitoMode) {
-                sendHeartbeat()
-                sendHeartbeatTimer?.cancel()
-            }
+    LaunchedEffect(videoPlayer, videoPlayerConfigData.incognitoMode) {
+        if (videoPlayerConfigData.incognitoMode) return@LaunchedEffect
+        delay(5_000)
+        while (true) {
+            if (videoPlayer.isPlaying) sendHeartbeat()
+            delay(15_000)
         }
     }
 
@@ -450,7 +403,8 @@ fun BvPlayer(
 
     DisposableEffect(Unit) {
         onDispose {
-            videoPlayer.release()
+            hideBackToHistoryTimer?.cancel()
+            hideLogsTimer?.cancel()
         }
     }
 
@@ -493,13 +447,13 @@ fun BvPlayer(
         //),
         LocalVideoPlayerStateData provides VideoPlayerStateData(
             isPlaying = isPlaying,
-            isBuffering = isBuffering,
+            isBuffering = isBuffering && videoPlayer.playRequested,
             isError = isError,
             exception = exception,
             showBackToHistory = showBackToHistory
         ),
         LocalVideoPlayerDebugInfoData provides VideoPlayerDebugInfoData(
-            debugInfo = videoPlayer.debugInfo
+            debugInfo = if (videoPlayerConfigData.showPlayerDebugInfo) videoPlayer.debugInfo else ""
         ),
     ) {
         VideoPlayerController(
@@ -507,7 +461,10 @@ fun BvPlayer(
                 .focusRequester(focusRequester),
             videoPlayer = videoPlayer,
 
-            onPlay = { videoPlayer.start() },
+            onPlay = {
+                if (videoPlayerLoadStateData.loadState == RequestState.Failed) onRetry()
+                else videoPlayer.start()
+            },
             onPause = {
                 videoPlayer.pause()
                 if (!videoPlayerConfigData.incognitoMode) sendHeartbeat()
@@ -518,17 +475,15 @@ fun BvPlayer(
             },
             onGoTime = {
                 videoPlayer.seekTo(it)
-                mDanmakuPlayer?.seekTo(it)
-                // akdanmaku 会在跳转后立即播放，如果需要缓冲则会导致弹幕不同步
-                mDanmakuPlayer?.pause()
+                danmakuPlayer?.seekTo(it)
+                if (!videoPlayer.isPlaying) danmakuPlayer?.pause()
             },
             onBackToHistory = {
                 val time = videoPlayerHistoryData.lastPlayed.toLong()
                 logger.fInfo { "Back to history: ${time.formatHourMinSec()}" }
                 videoPlayer.seekTo(time)
-                mDanmakuPlayer?.seekTo(time)
-                // akdanmaku 会在跳转后立即播放，如果需要缓冲则会导致弹幕不同步
-                mDanmakuPlayer?.pause()
+                danmakuPlayer?.seekTo(time)
+                if (!videoPlayer.isPlaying) danmakuPlayer?.pause()
                 //playerViewModel.lastPlayed = 0
                 onClearBackToHistoryData()
                 showBackToHistory = false
@@ -537,41 +492,10 @@ fun BvPlayer(
             },
             onPlayNewVideo = {
                 if (!videoPlayerConfigData.incognitoMode) sendHeartbeat()
-                //playerViewModel.partTitle = it.title
-                //playerViewModel.loadPlayUrl(
-                //    avid = it.aid,
-                //    cid = it.cid,
-                //    epid = it.epid,
-                //    seasonId = it.seasonId,
-                //    continuePlayNext = true
-                //)
                 onLoadNewVideo(it)
             },
-            onResolutionChange = { resolution ->
-                videoPlayer.pause()
-                val current = videoPlayer.currentPosition
-                onResolutionChange(resolution) {
-                    //scope.launch(Dispatchers.Default) {
-                    //    playerViewModel.updateAvailableCodec()
-                    //    playerViewModel.playQuality(qualityId)
-                    withContext(Dispatchers.Main) {
-                        videoPlayer.seekTo(current)
-                        videoPlayer.start()
-                    }
-                    //}
-                }
-                //playerViewModel.currentQuality = qualityId
-            },
-            onCodecChange = { videoCodec ->
-                videoPlayer.pause()
-                val current = videoPlayer.currentPosition
-                onCodecChange(videoCodec) {
-                    withContext(Dispatchers.Main) {
-                        videoPlayer.seekTo(current)
-                        videoPlayer.start()
-                    }
-                }
-            },
+            onResolutionChange = onResolutionChange,
+            onCodecChange = onCodecChange,
             onAspectRatioChange = { aspectRadio ->
                 currentVideoAspectRatio = aspectRadio
                 onAspectRatioChange(currentVideoAspectRatio)
@@ -581,22 +505,13 @@ fun BvPlayer(
                 logger.info { "Set default play speed: $speed" }
                 onPlaySpeedChange(speed)
                 videoPlayer.speed = speed
-                mDanmakuPlayer?.updatePlaySpeed(speed)
+                danmakuPlayer?.updatePlaySpeed(speed)
             },
-            onAudioChange = { audio ->
-                videoPlayer.pause()
-                val current = videoPlayer.currentPosition
-                onAudioChange(audio) {
-                    withContext(Dispatchers.Main) {
-                        videoPlayer.seekTo(current)
-                        videoPlayer.start()
-                    }
-                }
-            },
+            onAudioChange = onAudioChange,
             onDanmakuSwitchChange = { enabledDanmakuTypes ->
                 logger.info { "On enabled danmaku type change: $enabledDanmakuTypes" }
                 onDanmakuSwitchChange(enabledDanmakuTypes)
-                updateDanmakuConfigTypeFilter()
+                if (enabledDanmakuTypes.isNotEmpty()) updateDanmakuConfigTypeFilter()
             },
             onDanmakuSizeChange = { scale ->
                 logger.info { "On danmaku scale change: $scale" }
@@ -636,10 +551,6 @@ fun BvPlayer(
             },
             onRequestFocus = { focusRequester.requestFocus() },
         ) {
-            LaunchedEffect(Unit) {
-                videoPlayer.setOptions()
-            }
-
             BvVideoPlayer(
                 modifier = Modifier
                     .fillMaxHeight()
@@ -660,7 +571,7 @@ fun BvPlayer(
                         { videoPlayerConfigData.currentDanmakuMask },
                         Modifier.danmakuMask(currentDanmakuMaskFrame)
                     ),
-                danmakuPlayer = mDanmakuPlayer
+                danmakuPlayer = danmakuPlayer
             )
 
             if (showLogs) {

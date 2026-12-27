@@ -1,24 +1,16 @@
 @file:Suppress("UnstableApiUsage")
 
 import com.android.build.gradle.internal.api.ApkVariantOutputImpl
-import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
 import java.io.FileInputStream
 import java.util.Properties
 
 plugins {
     alias(gradleLibs.plugins.android.application)
     alias(gradleLibs.plugins.compose.compiler)
-    alias(gradleLibs.plugins.firebase.crashlytics)
     alias(gradleLibs.plugins.google.ksp)
-    alias(gradleLibs.plugins.google.services) apply false
     alias(gradleLibs.plugins.kotlin.android)
     alias(gradleLibs.plugins.kotlin.serialization)
 }
-
-if (AppConfiguration.googleServicesAvailable) {
-    apply(plugin = gradleLibs.plugins.google.services.get().pluginId)
-}
-
 
 val signingProp = file(project.rootProject.file("signing.properties"))
 
@@ -44,8 +36,8 @@ android {
         applicationId = AppConfiguration.appId
         minSdk = AppConfiguration.minSdk
         targetSdk = AppConfiguration.targetSdk
-        versionCode = AppConfiguration.versionCode
-        versionName = AppConfiguration.versionName
+        versionCode = AppConfiguration.versionCode(project)
+        versionName = AppConfiguration.versionName(project)
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -70,9 +62,6 @@ android {
                 "proguard-rules.pro"
             )
             if (signingProp.exists()) signingConfig = signingConfigs.getByName("key")
-            configure<CrashlyticsExtension> {
-                mappingFileUploadEnabled = AppConfiguration.googleServicesAvailable
-            }
         }
         debug {
             isMinifyEnabled = false
@@ -81,9 +70,6 @@ android {
                 "proguard-rules.pro"
             )
             applicationIdSuffix = ".debug"
-            configure<CrashlyticsExtension> {
-                mappingFileUploadEnabled = false
-            }
         }
         create("r8Test") {
             isMinifyEnabled = true
@@ -93,9 +79,6 @@ android {
             )
             applicationIdSuffix = ".r8test"
             if (signingProp.exists()) signingConfig = signingConfigs.getByName("key")
-            configure<CrashlyticsExtension> {
-                mappingFileUploadEnabled = false
-            }
         }
         create("alpha") {
             isMinifyEnabled = true
@@ -104,9 +87,6 @@ android {
                 "proguard-rules.pro"
             )
             if (signingProp.exists()) signingConfig = signingConfigs.getByName("key")
-            configure<CrashlyticsExtension> {
-                mappingFileUploadEnabled = AppConfiguration.googleServicesAvailable
-            }
         }
     }
 
@@ -147,7 +127,7 @@ android {
             (this as ApkVariantOutputImpl).apply {
                 val abi = this.filters.find { it.filterType == "ABI" }?.identifier ?: "universal"
                 outputFileName =
-                    "BV_${AppConfiguration.versionCode}_${AppConfiguration.versionName}.${variant.buildType.name}_${variant.flavorName}_$abi.apk"
+                    "BV_${AppConfiguration.versionCode(project)}_${AppConfiguration.versionName(project)}.${variant.buildType.name}_${variant.flavorName}_$abi.apk"
                 versionNameOverride =
                     "${variant.versionName}.${variant.buildType.name}"
             }

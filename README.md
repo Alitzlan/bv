@@ -6,13 +6,11 @@
 
 ~~Bug Video~~
 
-[![GitHub Release Release](https://img.shields.io/endpoint?url=https%3A%2F%2Fbadge.versions.bv.aaa1115910.dev%2Fgithub%3Fprerelease%3Dfalse)](https://github.com/aaa1115910/bv/releases?q=prerelease%3Afalse)
-[![GitHub Release Pre-Release](https://img.shields.io/endpoint?url=https%3A%2F%2Fbadge.versions.bv.aaa1115910.dev%2Fgithub%3Fprerelease%3Dtrue)](https://github.com/aaa1115910/bv/releases?q=prerelease%3Atrue)
+这是独立维护的 [Alitzlan/bv](https://github.com/Alitzlan/bv) 分支。请勿向原作者提交此版本的问题或日志。
 
-[![Workflow Release](https://github.com/aaa1115910/bv/actions/workflows/release.yml/badge.svg)](https://github.com/aaa1115910/bv/actions/workflows/release.yml)
-[![Workflow Alpha](https://github.com/aaa1115910/bv/actions/workflows/alpha.yml/badge.svg)](https://github.com/aaa1115910/bv/actions/workflows/alpha.yml)
+[![Build Android APK](https://github.com/Alitzlan/bv/actions/workflows/android-apk-release.yml/badge.svg)](https://github.com/Alitzlan/bv/actions/workflows/android-apk-release.yml)
 [![Android Sdk Require](https://img.shields.io/badge/Android-6.0%2B-informational?logo=android)](https://developer.android.com/jetpack/androidx/versions#version-table)
-[![GitHub](https://img.shields.io/github/license/aaa1115910/bv)](https://github.com/aaa1115910/bv)
+[![GitHub](https://img.shields.io/github/license/Alitzlan/bv)](https://github.com/Alitzlan/bv)
 
 **BV 无法在中国大陆地区内的智能电视上使用，如有相关使用需求请使用 [云视听小电视](https://app.bilibili.com)**
 
@@ -38,11 +36,11 @@ BV ~~(Bug Video)~~ 是一款 [哔哩哔哩](https://www.bilibili.com) 的第三�
 
 ### Release
 
-- [Github Release](https://github.com/aaa1115910/bv/releases?q=prerelease%3Afalse)
+- [Github Release](https://github.com/Alitzlan/bv/releases?q=prerelease%3Afalse)
 
 ### Alpha
 
-- [Github Release](https://github.com/aaa1115910/bv/releases?q=prerelease%3Atrue)
+- [Github Release](https://github.com/Alitzlan/bv/releases?q=prerelease%3Atrue)
 
 ## License
 

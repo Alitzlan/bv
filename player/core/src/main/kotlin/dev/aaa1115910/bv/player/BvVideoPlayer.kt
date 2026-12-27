@@ -4,6 +4,7 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -19,9 +20,8 @@ fun BvVideoPlayer(
     videoPlayer: AbstractVideoPlayer,
     playerListener: VideoPlayerListener,
 ) {
-    DisposableEffect(videoPlayer, playerListener) {
-        videoPlayer.setPlayerEventListener(playerListener)
-
+    SideEffect { videoPlayer.setPlayerEventListener(playerListener) }
+    DisposableEffect(videoPlayer) {
         onDispose {
             videoPlayer.setPlayerEventListener(null)
         }

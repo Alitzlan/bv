@@ -1,4 +1,4 @@
-import java.io.File
+import org.gradle.api.Project
 
 object AppConfiguration {
     const val appId = "dev.aaa1115910.bv"
@@ -12,28 +12,18 @@ object AppConfiguration {
     private const val hotFix = 0
 
     @Suppress("KotlinConstantConditions")
-    val versionName: String by lazy {
+    fun versionName(project: Project): String =
         "$major.$minor.$patch${".$hotFix".takeIf { hotFix != 0 } ?: ""}" +
-                ".r${versionCode}.${"git rev-list HEAD --abbrev-commit --max-count=1".exec()}"
-    }
-    val versionCode: Int by lazy { "git rev-list --count HEAD".exec().toInt() }
+                ".r${versionCode(project)}.${git(project, "rev-parse", "--short", "HEAD")}"
+
+    fun versionCode(project: Project) = git(project, "rev-list", "--count", "HEAD").toInt()
+
+    private fun git(project: Project, vararg args: String) = project.providers.exec {
+        workingDir(project.rootDir)
+        commandLine("git", *args)
+    }.standardOutput.asText.get().trim()
+
     const val libVLCVersion = "3.0.18"
-    var googleServicesAvailable = true
     const val blacklistUrl =
         "https://raw.githubusercontent.com/aaa1115910/bv-blacklist/main/blacklist.bin"
-
-    init {
-        initConfigurations()
-    }
-
-    private fun initConfigurations() {
-        val googleServicesJsonFile = File("app/google-services.json")
-        googleServicesAvailable =
-            googleServicesJsonFile.exists() && googleServicesJsonFile.readText().let {
-                it.contains(appId) && it.contains("$appId.debug")
-            }
-        println("Google Services available: $googleServicesAvailable")
-    }
 }
-
-fun String.exec() = String(Runtime.getRuntime().exec(this).inputStream.readBytes()).trim()

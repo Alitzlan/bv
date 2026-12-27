@@ -19,9 +19,7 @@ import dev.aaa1115910.biliapi.repositories.ChannelRepository
 import dev.aaa1115910.bv.dao.AppDatabase
 import dev.aaa1115910.bv.entity.AuthData
 import dev.aaa1115910.bv.entity.db.UserDB
-import dev.aaa1115910.bv.network.HttpServer
 import dev.aaa1115910.bv.util.BlacklistUtil
-import dev.aaa1115910.bv.util.FirebaseUtil
 import dev.aaa1115910.bv.util.LogCatcherUtil
 import dev.aaa1115910.bv.util.Prefs
 import dev.aaa1115910.bv.util.toast
@@ -64,23 +62,13 @@ class BVApp : Application() {
             androidContext(this@BVApp)
             modules(AppModule().module)
         }
-        initFirebase()
         LogCatcherUtil.installLogCatcher()
         initApiConfig()
         initRepository()
         initProxy()
         instance = this
         updateMigration()
-        HttpServer.startServer()
         updateBlacklist()
-    }
-
-    private fun initFirebase() {
-        FirebaseUtil.init(applicationContext)
-        when (BuildConfig.BUILD_TYPE) {
-            "debug" -> {}
-            else -> FirebaseUtil.setCrashlyticsCollectionEnabled(Prefs.enableFirebaseCollection)
-        }
     }
 
     private fun initApiConfig() {

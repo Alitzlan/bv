@@ -5,11 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,17 +25,9 @@ fun BottomSubtitle(
     val subtitleData = videoPlayerConfigData.currentSubtitleData
     val time = videoPlayerSeekData.position
 
-    var currentText by remember { mutableStateOf("") }
-
-    val updateCurrentText: () -> Unit = {
-        runCatching {
-            currentText = subtitleData.find { it.isShowing(time) }?.content ?: ""
-        }
-    }
-
-    LaunchedEffect(time) {
-        updateCurrentText()
-    }
+    val index = subtitleData.binarySearchBy(time) { it.from.totalMills }
+    val currentText = subtitleData.getOrNull(if (index >= 0) index else -index - 2)
+        ?.takeIf { it.isShowing(time) }?.content.orEmpty()
 
     Box(
         modifier = modifier.fillMaxSize()

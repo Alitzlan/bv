@@ -1,6 +1,8 @@
 package dev.aaa1115910.bv.viewmodel
 
+import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -12,10 +14,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.kuaishou.akdanmaku.DanmakuConfig
 import com.kuaishou.akdanmaku.data.DanmakuItemData
 import com.kuaishou.akdanmaku.render.SimpleRenderer
 import com.kuaishou.akdanmaku.ui.DanmakuPlayer
-import dev.aaa1115910.biliapi.entity.ApiType
+import dev.aaa1115910.biliapi.entity.DashVideo
 import dev.aaa1115910.biliapi.entity.PlayData
 import dev.aaa1115910.biliapi.entity.danmaku.DanmakuMaskSegment
 import dev.aaa1115910.biliapi.entity.video.HeartbeatVideoType
@@ -31,6 +34,7 @@ import dev.aaa1115910.bilisubtitle.entity.SubtitleItem
 import dev.aaa1115910.bv.BVApp
 import dev.aaa1115910.bv.entity.proxy.ProxyArea
 import dev.aaa1115910.bv.player.AbstractVideoPlayer
+import dev.aaa1115910.bv.player.PlaybackUrls
 import dev.aaa1115910.bv.player.entity.Audio
 import dev.aaa1115910.bv.player.entity.DanmakuType
 import dev.aaa1115910.bv.player.entity.PlayMode
@@ -47,17 +51,27 @@ import dev.aaa1115910.bv.util.fWarn
 import dev.aaa1115910.bv.util.swapList
 import dev.aaa1115910.bv.util.swapListWithMainContext
 import io.github.oshai.kotlinlogging.KotlinLogging
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.request.get
-import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import org.koin.android.annotation.KoinViewModel
-import java.net.URI
+import java.io.File
+import java.io.IOException
+
+// First access is on IO, before any mask file in this process has been created.
+private val maskCache by lazy {
+    File(BVApp.context.cacheDir, "playback-masks").apply {
+        mkdirs()
+        listFiles()?.filter { it.name.startsWith("bv-mask-") && it.extension == "bin" }
+            ?.forEach { it.delete() }
+    }
+}
 
 @KoinViewModel
 class VideoPlayerV3ViewModel(
@@ -65,9 +79,20 @@ class VideoPlayerV3ViewModel(
     private val videoPlayRepository: VideoPlayRepository,
 ) : ViewModel() {
     private val logger = KotlinLogging.logger { }
-    private val subtitleHttpClient = HttpClient(OkHttp)
     private var loadVideoJob: Job? = null
     private var subtitleJob: Job? = null
+    private var maskJob: Job? = null
+    private var danmakuJob: Job? = null
+    private var qualityJob: Job? = null
+    private var foreground = true
+
+    fun setForeground(visible: Boolean) {
+        foreground = visible
+        if (!visible) {
+            videoPlayer?.pause()
+            danmakuPlayer?.pause()
+        }
+    }
 
     var videoPlayer: AbstractVideoPlayer? by mutableStateOf(null)
     var danmakuPlayer: DanmakuPlayer? by mutableStateOf(null)
@@ -77,7 +102,6 @@ class VideoPlayerV3ViewModel(
     var errorMessage by mutableStateOf("")
 
     private var playData: PlayData? by mutableStateOf(null)
-    var danmakuData = mutableStateListOf<DanmakuItemData>()
     val danmakuMasks = mutableStateListOf<DanmakuMaskSegment>()
     var videoShot: VideoShot? by mutableStateOf(null)
 
@@ -98,6 +122,7 @@ class VideoPlayerV3ViewModel(
     var currentDanmakuScale by mutableFloatStateOf(Prefs.defaultDanmakuScale)
     var currentDanmakuOpacity by mutableFloatStateOf(Prefs.defaultDanmakuOpacity)
     var currentDanmakuEnabled by mutableStateOf(Prefs.defaultDanmakuEnabled)
+    var tvPlayback = false
     val currentDanmakuTypes = mutableStateListOf<DanmakuType>().apply {
         addAll(Prefs.defaultDanmakuTypes)
     }
@@ -132,24 +157,25 @@ class VideoPlayerV3ViewModel(
 
     private var currentAid = 0L
     var currentCid by mutableLongStateOf(0L)
-    private var currentEpid = 0
 
-    private suspend fun releaseDanmakuPlayer() = withContext(Dispatchers.Main) {
-        runCatching { danmakuPlayer?.pause() }
-        runCatching { danmakuPlayer?.release() }
+    private fun clearOverlay() {
+        maskJob?.cancel()
+        danmakuJob?.cancel()
+        subtitleJob?.cancel()
+        danmakuPlayer?.pause()
+        danmakuPlayer?.release()
         danmakuPlayer = null
-    }
-
-    private suspend fun clearPlaybackAuxiliaryData() = withContext(Dispatchers.Main) {
-        danmakuData.clear()
         danmakuMasks.clear()
         videoShot = null
+        availableSubtitle.clear()
         currentSubtitleData.clear()
         currentSubtitleId = -1L
     }
 
-    suspend fun initDanmakuPlayer() = withContext(Dispatchers.Main) {
-        danmakuPlayer = DanmakuPlayer(SimpleRenderer())
+    fun retryLoad() {
+        if (loadState == RequestState.Failed) {
+            loadPlayUrl(currentAid, currentCid, epid.takeIf { it != 0 }, seasonId)
+        }
     }
 
     fun loadPlayUrl(
@@ -159,281 +185,215 @@ class VideoPlayerV3ViewModel(
         seasonId: Int? = null,
         continuePlayNext: Boolean = false
     ) {
-        loadVideoJob?.cancel()
-        subtitleJob?.cancel()
-
-        currentAid = avid
-        currentCid = cid
-        currentEpid = epid ?: 0
-        epid?.let { this.epid = it }
-        seasonId?.let { this.seasonId = it }
-        loadVideoJob = viewModelScope.launch(Dispatchers.Default) {
-            addLogs("加载视频中")
-            val lastPlayEnabledSubtitle = currentSubtitleId != -1L
-            // Only release and clear danmaku when loading a different video. Seeking, rewind, and
-            // fast-forward keep the same DanmakuPlayer and data so seekTo(position) can continue
-            // to display danmaku correctly after timeline jumps.
-            releaseDanmakuPlayer()
-            clearPlaybackAuxiliaryData()
-            initDanmakuPlayer()
-            addLogs("初始化弹幕引擎")
-            if (epid != null || seasonId != null) {
-                addLogs("av$avid，cid:$cid, epid:$epid, seasonId:$seasonId")
-            } else {
-                addLogs("av$avid，cid:$cid")
-            }
-
-            if (lastPlayEnabledSubtitle) {
-                logger.info { "Subtitle is enabled, next video will enable subtitle automatic" }
-            }
-
-            updateSubtitle()
-            loadPlayUrl(avid, cid, epid ?: 0, preferApi = Prefs.apiType, proxyArea = proxyArea)
-            addLogs("加载弹幕中")
-            loadDanmaku(cid)
-            updateDanmakuMask()
-
-            updateVideoShot()
-
-            //如果是继续播放下一集，且之前开启了字幕，就会自动加载第一条字幕，主要用于观看番剧时自动加载字幕
-            if (continuePlayNext) {
-                if (lastPlayEnabledSubtitle) enableFirstSubtitle()
-            }
-        }
-    }
-
-    private suspend fun loadPlayUrl(
-        avid: Long,
-        cid: Long,
-        epid: Int = 0,
-        preferApi: ApiType = Prefs.apiType,
-        proxyArea: ProxyArea = ProxyArea.MainLand
-    ) {
-        logger.fInfo { "Load play url: [av=$avid, cid=$cid, preferApi=$preferApi, proxyArea=$proxyArea]" }
-        withContext(Dispatchers.Main) { loadState = RequestState.Ready }
-        logger.fInfo { "Set request state: ready" }
-        logger.fInfo { "fromSeason: $fromSeason" }
-        runCatching {
-            val playData = if (fromSeason) {
-                videoPlayRepository.getPgcPlayData(
-                    aid = avid,
-                    cid = cid,
-                    epid = epid,
-                    preferCodec = Prefs.defaultVideoCodec.toBiliApiCodeType(),
-                    preferApiType = Prefs.apiType,
-                    enableProxy = proxyArea != ProxyArea.MainLand,
-                    proxyArea = when (proxyArea) {
-                        ProxyArea.MainLand -> ""
-                        ProxyArea.HongKong -> "hk"
-                        ProxyArea.TaiWan -> "tw"
+        // Mobile may enter here from an IO coroutine. Serialize cancellation and player access.
+        viewModelScope.launch {
+            loadVideoJob?.cancel()
+            qualityJob?.cancel()
+            val restoreSubtitle = continuePlayNext && currentSubtitleId != -1L
+            currentAid = avid
+            currentCid = cid
+            this@VideoPlayerV3ViewModel.epid = epid ?: 0
+            seasonId?.let { this@VideoPlayerV3ViewModel.seasonId = it }
+            videoPlayer?.stop()
+            if (foreground) videoPlayer?.start()
+            clearOverlay()
+            playData = null
+            needPay = false
+            errorMessage = ""
+            loadState = RequestState.Doing
+            availableAudio.clear()
+            availableVideoCodec.clear()
+            availableQuality.clear()
+            loadVideoJob = launch load@{
+                addLogs("加载视频 av$avid，cid $cid")
+                try {
+                    val data = loadWithRetry()
+                    ensureActive()
+                    needPay = data.needPay
+                    if (data.needPay) {
+                        loadState = RequestState.Done
+                        return@load
                     }
-                )
-            } else {
-                videoPlayRepository.getPlayData(
-                    aid = avid,
-                    cid = cid,
-                    preferApiType = Prefs.apiType
-                )
-            }
-
-            //检查是否需要购买，如果未购买，则正片返回的dash为null，非正片例如可以免费观看的预告片等则会返回数据，此时不做提示
-            withContext(Dispatchers.Main) { needPay = playData.needPay }
-            if (needPay) return@runCatching
-
-            withContext(Dispatchers.Main) { this@VideoPlayerV3ViewModel.playData = playData }
-            logger.fInfo { "Load play data response success" }
-            //logger.info { "Play data: $playData" }
-
-            //读取清晰度
-            val resolutionList = mutableListOf<Resolution>()
-            playData.dashVideos.forEach {
-                Resolution.fromCode(it.quality)?.let { resolution ->
-                    if (!resolutionList.contains(resolution)) resolutionList.add(resolution)
+                    val qualities = data.dashVideos.mapNotNull { Resolution.fromCode(it.quality) }
+                        .distinct().sortedByDescending { it.code }
+                    check(qualities.isNotEmpty()) { "没有可播放的视频轨道" }
+                    val audios = (data.dashAudios + listOfNotNull(data.dolby, data.flac))
+                        .mapNotNull { Audio.fromCode(it.codecId) }.distinct()
+                    availableQuality.swapList(qualities)
+                    availableAudio.swapList(audios)
+                    playData = data
+                    val defaults = withContext(Dispatchers.IO) {
+                        Triple(Prefs.defaultQuality, Prefs.defaultVideoCodec, Prefs.defaultAudio)
+                    }
+                    val quality = qualities.firstOrNull { it.code <= defaults.first.code }
+                        ?: qualities.last()
+                    val fallback = listOf(Audio.A192K, Audio.A132K, Audio.A64K)
+                    val audio = (listOf(defaults.third) + fallback + audios)
+                        .firstOrNull { it in audios } ?: defaults.third
+                    playQuality(quality, defaults.second, audio)
+                    loadState = RequestState.Success
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    ensureActive()
+                    errorMessage = error.localizedMessage ?: "无法获取播放地址"
+                    loadState = RequestState.Failed
+                    logger.fException(error) { "Load video failed" }
+                    return@load
                 }
-            }
 
-            logger.fInfo { "Video available resolution: $resolutionList" }
-            availableQuality.swapListWithMainContext(resolutionList)
-
-            //读取音频
-            val audioList = mutableListOf<Audio>()
-            playData.dashAudios.forEach {
-                Audio.fromCode(it.codecId)?.let { audio ->
-                    if (!audioList.contains(audio)) audioList.add(audio)
+                // Optional requests must never delay playback or survive an episode change.
+                launch(Dispatchers.IO) {
+                    updateSubtitle()
+                    if (restoreSubtitle) withContext(Dispatchers.Main) { enableFirstSubtitle() }
                 }
+                updateDanmaku(currentDanmakuTypes.isNotEmpty() && (tvPlayback || currentDanmakuEnabled))
+                launch(Dispatchers.IO) { updateVideoShot() }
             }
-            playData.dolby?.let {
-                Audio.fromCode(it.codecId)?.let { audio ->
-                    audioList.add(audio)
-                }
-            }
-            playData.flac?.let {
-                Audio.fromCode(it.codecId)?.let { audio ->
-                    audioList.add(audio)
-                }
-            }
-
-            logger.fInfo { "Video available audio: $audioList" }
-            availableAudio.swapListWithMainContext(audioList)
-
-            //先确认最终所选清晰度
-            val existDefaultResolution =
-                availableQuality.find { it == Prefs.defaultQuality } != null
-
-            if (!existDefaultResolution) {
-                val tempList = resolutionList.sortedByDescending { it.code }
-                val currentQuality = tempList.firstOrNull { it.code < Prefs.defaultQuality.code }
-                    ?: tempList.last()
-                withContext(Dispatchers.Main) {
-                    this@VideoPlayerV3ViewModel.currentQuality = currentQuality
-                }
-            }
-
-            //确认最终所选音质
-            val existDefaultAudio = availableAudio.contains(Prefs.defaultAudio)
-            if (!existDefaultAudio) {
-                val currentAudio = when {
-                    Prefs.defaultAudio == Audio.ADolbyAtoms && availableAudio.contains(Audio.AHiRes) -> Audio.AHiRes
-                    Prefs.defaultAudio == Audio.AHiRes && availableAudio.contains(Audio.ADolbyAtoms) -> Audio.ADolbyAtoms
-                    availableAudio.contains(Audio.A192K) -> Audio.A192K
-                    availableAudio.contains(Audio.A132K) -> Audio.A132K
-                    availableAudio.contains(Audio.A64K) -> Audio.A64K
-                    else -> availableAudio.first()
-                }
-                withContext(Dispatchers.Main) {
-                    this@VideoPlayerV3ViewModel.currentAudio = currentAudio
-                }
-            }
-
-            //再确认最终所选视频编码
-            updateAvailableCodec()
-
-            playQuality(qn = currentQuality.code, codec = currentVideoCodec)
-
-        }.onFailure {
-            if (it is CancellationException) throw it
-            addLogs("加载视频地址失败：${it.localizedMessage}")
-            errorMessage = it.localizedMessage ?: "Unknown error"
-            loadState = RequestState.Failed
-            logger.fException(it) { "Load video failed" }
-        }.onSuccess {
-            addLogs("加载视频地址成功")
-            loadState = RequestState.Success
-            logger.fInfo { "Load play url success" }
         }
     }
 
-    private suspend fun updateAvailableCodec() {
-        if (Prefs.apiType == ApiType.App && playData!!.codec.isEmpty()) {
-            // 纠正当前实际播放的编码
-            val videoItem = playData!!.dashVideos
-                .find { it.quality == currentQuality.code }
-                ?: playData!!.dashVideos.first()
-            withContext(Dispatchers.Main) {
-                currentVideoCodec = VideoCodec.fromCodecId(videoItem.codecId)
+    private suspend fun loadWithRetry(): PlayData {
+        val network = BVApp.context.getSystemService(ConnectivityManager::class.java)
+        var attempt = 0
+        while (true) {
+            try {
+                return withTimeoutOrNull(20_000) { fetchPlayData() }
+                    ?: throw IOException("获取播放地址超时")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (attempt >= 3 || (error !is IOException && network?.activeNetwork != null)
+                ) throw error
+                addLogs("网络异常，正在重试")
+                delay(1_000L shl attempt++)
+                while (!foreground || (network != null && network.activeNetwork == null)) delay(1_000)
             }
-            return
         }
+    }
 
-        val supportedCodec = playData!!.codec
-        val codecList =
-            supportedCodec[currentQuality.code]!!.mapNotNull { VideoCodec.fromCodecString(it) }
-
-        availableVideoCodec.swapListWithMainContext(codecList)
-        logger.fInfo { "Video available codec: ${availableVideoCodec.toList()}" }
-
-        logger.fInfo { "Default codec: $currentVideoCodec" }
-        val currentVideoCodec = if (codecList.contains(Prefs.defaultVideoCodec)) {
-            Prefs.defaultVideoCodec
+    private suspend fun fetchPlayData(): PlayData = withContext(Dispatchers.IO) {
+        if (fromSeason) {
+            videoPlayRepository.getPgcPlayData(
+                aid = currentAid, cid = currentCid, epid = epid,
+                preferCodec = currentVideoCodec.toBiliApiCodeType(),
+                preferApiType = Prefs.apiType,
+                enableProxy = proxyArea != ProxyArea.MainLand,
+                proxyArea = when (proxyArea) {
+                    ProxyArea.MainLand -> ""
+                    ProxyArea.HongKong -> "hk"
+                    ProxyArea.TaiWan -> "tw"
+                }
+            )
         } else {
-            codecList.minByOrNull { it.ordinal }!!
+            videoPlayRepository.getPlayData(currentAid, currentCid, Prefs.apiType)
         }
-        withContext(Dispatchers.Main) {
-            this@VideoPlayerV3ViewModel.currentVideoCodec = currentVideoCodec
-        }
-        logger.fInfo { "Select codec: $currentVideoCodec" }
     }
 
-    suspend fun playQuality(
+    private fun DashVideo.codec() = codecs?.let(VideoCodec::fromCodecString)
+        ?: VideoCodec.fromCodecId(codecId)
+
+    fun changeTrack(
         qn: Resolution = currentQuality,
         codec: VideoCodec = currentVideoCodec,
         audio: Audio = currentAudio
     ) {
-        if (qn != currentQuality) {
-            // 更新清晰度后需要先设置清晰度再更新编码列表
-            withContext(Dispatchers.Main) { currentQuality = qn }
-            updateAvailableCodec()
-            playQuality(qn.code, currentVideoCodec, audio)
-        } else {
-            playQuality(qn.code, codec, audio)
+        if (loadState != RequestState.Success) return
+        qualityJob?.cancel()
+        qualityJob = viewModelScope.launch {
+            try {
+                playQuality(qn, codec, audio, keepPosition = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                addLogs("切换播放轨道失败")
+                logger.fException(error) { "Track change failed" }
+            }
         }
     }
 
     private suspend fun playQuality(
-        qn: Int = currentQuality.code,
+        qn: Resolution = currentQuality,
         codec: VideoCodec = currentVideoCodec,
-        audio: Audio = currentAudio
-    ) {
-        logger.fInfo { "Select resolution: $qn, codec: $codec, audio: $audio" }
-        addLogs(
-            "播放清晰度：${availableQuality.firstOrNull { it.code == qn }}, " +
-                    "视频编码：${codec.getDisplayName(BVApp.context)}"
-        )
-
-        val videoItem = playData!!.dashVideos.find {
-            when (Prefs.apiType) {
-                ApiType.Web -> it.quality == qn && it.codecs!!.startsWith(codec.prefix)
-                ApiType.App -> {
-                    if (playData!!.codec.isEmpty()) it.quality == qn
-                    else it.quality == qn && it.codecs!!.startsWith(codec.prefix)
-                }
-            }
+        audio: Audio = currentAudio,
+        keepPosition: Boolean = false
+    ) = withContext(Dispatchers.Main.immediate) {
+        val data = playData ?: return@withContext
+        val tracks = data.dashVideos.filter { it.quality == qn.code }
+        if (tracks.isEmpty()) return@withContext
+        val codecs = tracks.map { it.codec() }.distinct()
+        val selected = when {
+            Build.MODEL == "AFTMM" && (codec == VideoCodec.AV1 || qn == Resolution.R4K) ->
+                listOf(VideoCodec.HEVC, VideoCodec.HVC1, VideoCodec.AVC)
+                    .firstOrNull { it in codecs } ?: codecs.first()
+            codec in codecs -> codec
+            else -> codecs.minBy { it.ordinal }
         }
-        var videoUrl = videoItem?.baseUrl ?: playData!!.dashVideos.first().baseUrl
-        val videoUrls = mutableListOf<String?>()
-        videoUrls.add(videoItem?.baseUrl)
-        videoUrls.addAll(videoItem?.backUrl ?: emptyList())
-
-        val audioItem = playData!!.dashAudios.find { it.codecId == audio.code }
-            ?: playData!!.dolby.takeIf { it?.codecId == audio.code }
-            ?: playData!!.flac.takeIf { it?.codecId == audio.code }
-            ?: playData!!.dashAudios.minByOrNull { it.codecId }
-        var audioUrl = audioItem?.baseUrl ?: playData!!.dashAudios.first().baseUrl
-        val audioUrls = mutableListOf<String?>()
-        audioUrls.add(audioItem?.baseUrl)
-        audioUrls.addAll(audioItem?.backUrl ?: emptyList())
-
-        logger.fInfo { "all video hosts: ${videoUrls.map { with(URI(it)) { "$scheme://$authority" } }}" }
-        logger.fInfo { "all audio hosts: ${audioUrls.map { with(URI(it)) { "$scheme://$authority" } }}" }
-
-        //replace cdn
-        if (Prefs.enableProxy && proxyArea != ProxyArea.MainLand) {
-            videoUrl = videoUrl.replaceUrlDomainWithAliCdn()
-            audioUrl = audioUrl.replaceUrlDomainWithAliCdn()
-        } else {
-            // 如果未通过网络代理获得播放地址，才判断是否应该替换为官方 cdn
-            videoUrl = selectOfficialCdnUrl(videoUrls.filterNotNull())
-            audioUrl = selectOfficialCdnUrl(audioUrls.filterNotNull())
+        val video = tracks.first { it.codec() == selected }
+        val streams = withContext(Dispatchers.IO) { data.streams(qn, selected, audio) }
+        if (playData !== data) return@withContext
+        availableVideoCodec.swapList(codecs)
+        currentQuality = qn
+        currentAudio = audio
+        currentVideoCodec = selected
+        currentVideoHeight = video.height
+        currentVideoWidth = video.width
+        val player = videoPlayer ?: return@withContext
+        val position = if (keepPosition) player.currentPosition else 0L
+        player.setStreams(streams) {
+            val fresh = fetchPlayData()
+            check(!fresh.needPay)
+            withContext(Dispatchers.IO) { fresh.streams(qn, selected, audio) }
         }
-
-        addLogs("video host: ${with(URI(videoUrl)) { "$scheme://$authority" }}")
-        addLogs("audio host: ${with(URI(audioUrl)) { "$scheme://$authority" }}")
-
-        logger.fInfo { "Select audio: $audioItem" }
-        addLogs("音频编码：${(Audio.fromCode(audioItem?.codecId ?: 0))?.getDisplayName(BVApp.context) ?: "未知"}")
-
-        withContext(Dispatchers.Main) {
-            currentVideoHeight = videoItem?.height ?: 0
-            currentVideoWidth = videoItem?.width ?: 0
-            logger.info { "Video url: $videoUrl" }
-            logger.info { "Audio url: $audioUrl" }
-            videoPlayer!!.playUrl(videoUrl, audioUrl)
-            videoPlayer!!.prepare()
-            showBuffering = true
-        }
+        player.speed = currentPlaySpeed
+        player.prepare()
+        if (position > 0L) player.seekTo(position)
+        addLogs("播放 ${qn.getShortDisplayName(BVApp.context)} · ${selected.name}")
     }
 
-    suspend fun loadDanmaku(cid: Long) {
+    private fun PlayData.streams(qn: Resolution, codec: VideoCodec, audio: Audio): PlaybackUrls {
+        val video = dashVideos.first { it.quality == qn.code && it.codec() == codec }
+        val track = (dashAudios + listOfNotNull(dolby, flac)).firstOrNull { it.codecId == audio.code }
+            ?: dashAudios.firstOrNull()
+        val proxy = Prefs.enableProxy && proxyArea != ProxyArea.MainLand
+        val official = Prefs.preferOfficialCdn
+        fun candidates(primary: String, backups: List<String>): List<String> {
+            val options = (listOf(primary) + backups).filter { it.isNotBlank() }.distinct()
+            if (proxy) return (options.map { it.replaceUrlDomainWithAliCdn() } + options).distinct()
+            if (!official) return options
+            return options.sortedBy { url ->
+                val host = Uri.parse(url).host.orEmpty()
+                ".mcdn.bilivideo." in host || host.endsWith(".szbdyd.com") ||
+                    host.all { it.isDigit() || it == '.' }
+            }
+        }
+        val videos = candidates(video.baseUrl, video.backUrl)
+        require(videos.isNotEmpty()) { "没有可用的视频地址" }
+        return PlaybackUrls(videos, track?.let { candidates(it.baseUrl, it.backUrl) }.orEmpty())
+    }
+
+    fun updateDanmaku(enabled: Boolean) {
+        if (loadState != RequestState.Success) return
+        if (!enabled) {
+            danmakuJob?.cancel()
+            danmakuPlayer?.pause()
+            danmakuPlayer?.release()
+            danmakuPlayer = null
+        } else if (danmakuPlayer == null) {
+            // AkDanmaku defaults to 50 MiB, even on devices with a small per-app heap.
+            val mib = 1024 * 1024
+            DanmakuConfig.CACHE_POOL_MAX_MEMORY_SIZE =
+                (Runtime.getRuntime().maxMemory() / 16).coerceIn(4L * mib, 12L * mib).toInt()
+            danmakuPlayer = DanmakuPlayer(SimpleRenderer())
+            val cid = currentCid
+            danmakuJob = viewModelScope.launch(Dispatchers.IO) { loadDanmaku(cid) }
+        } else {
+            return
+        }
+        updateMaskPreference(currentDanmakuMask)
+    }
+
+    private suspend fun loadDanmaku(cid: Long) {
         runCatching {
             val danmakuXmlData = BiliHttpApi.getDanmakuXml(cid = cid, sessData = Prefs.sessData)
 
@@ -451,24 +411,18 @@ class VideoPlayerV3ViewModel(
                     textColor = Color(it.color).toArgb()
                 )
             }
-            danmakuData.swapListWithMainContext(danmakuItemDataList)
             withContext(Dispatchers.Main) {
-                danmakuPlayer?.updateData(danmakuData)
+                danmakuPlayer?.updateData(danmakuItemDataList)
+                addLogs("已加载 ${danmakuItemDataList.size} 条弹幕")
             }
         }.onFailure {
             if (it is CancellationException) throw it
             addLogs("加载弹幕失败：${it.localizedMessage}")
             logger.fWarn { "Load danmaku filed: ${it.stackTraceToString()}" }
-        }.onSuccess {
-            addLogs("已加载 ${danmakuData.size} 条弹幕")
-            logger.fInfo { "Load danmaku success, size=${danmakuData.size}" }
         }
     }
 
     private suspend fun updateSubtitle() {
-        currentSubtitleId = -1
-        currentSubtitleData.clear()
-
         runCatching {
             val subtitleData = videoPlayRepository.getSubtitle(
                 aid = currentAid,
@@ -516,49 +470,41 @@ class VideoPlayerV3ViewModel(
 
     private suspend fun addLogs(text: String) {
         logger.fInfo { text }
-        val lines = logs.lines().toMutableList()
-        lines.add(text)
-        while (lines.size > 8) {
-            lines.removeAt(0)
-        }
-        var newTip = ""
-        lines.forEach {
-            newTip += if (newTip == "") it else "\n$it"
-        }
         withContext(Dispatchers.Main) {
-            logs = newTip
+            logs = (logs.lines() + text.take(300)).takeLast(8).joinToString("\n").trimStart()
             lastChangedLog = System.currentTimeMillis()
         }
     }
 
-    suspend fun uploadHistory(time: Int) {
-        runCatching {
-            if (!fromSeason) {
-                logger.info { "Send heartbeat: [avid=$currentAid, cid=$currentCid, time=$time]" }
-                videoPlayRepository.sendHeartbeat(
-                    aid = currentAid,
-                    cid = currentCid,
-                    time = time,
-                    preferApiType = Prefs.apiType
-                )
-            } else {
-                logger.info { "Send heartbeat: [avid=$currentAid, cid=$currentCid, epid=$epid, sid=$seasonId, time=$time]" }
-                videoPlayRepository.sendHeartbeat(
-                    aid = currentAid,
-                    cid = currentCid,
-                    time = time,
-                    type = HeartbeatVideoType.Season,
-                    subType = subType,
-                    epid = epid,
-                    seasonId = seasonId,
-                    preferApiType = Prefs.apiType
-                )
+    fun uploadHistory(time: Int) {
+        // Capture the outgoing episode synchronously, before the next selection updates state.
+        val aid = currentAid
+        val cid = currentCid
+        val episode = epid
+        val season = seasonId
+        val seasonType = subType
+        val pgc = fromSeason
+        if (aid <= 0 || cid <= 0 || loadState != RequestState.Success) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                withTimeoutOrNull(10_000) {
+                    if (!pgc) {
+                        videoPlayRepository.sendHeartbeat(
+                            aid = aid, cid = cid, time = time, preferApiType = Prefs.apiType
+                        )
+                    } else {
+                        videoPlayRepository.sendHeartbeat(
+                            aid = aid, cid = cid, time = time, type = HeartbeatVideoType.Season,
+                            subType = seasonType, epid = episode, seasonId = season,
+                            preferApiType = Prefs.apiType
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.warn { "Heartbeat failed: ${error.message}" }
             }
-        }.onSuccess {
-            logger.info { "Send heartbeat success" }
-        }.onFailure {
-            if (it is CancellationException) throw it
-            logger.warn { "Send heartbeat failed: ${it.stackTraceToString()}" }
         }
     }
 
@@ -576,12 +522,12 @@ class VideoPlayerV3ViewModel(
             runCatching {
                 val subtitle = availableSubtitle.find { it.id == id } ?: return@runCatching
                 subtitleName = subtitle.langDoc
-                logger.info { "Subtitle url: ${subtitle.url}" }
-                val responseText = subtitleHttpClient.get(subtitle.url).bodyAsText()
+                val responseText = BiliHttpApi.downloadLimited(subtitle.url, 2 * 1024 * 1024)
+                    .toString(Charsets.UTF_8)
                 val subtitleData = SubtitleParser.fromBccString(responseText)
                 withContext(Dispatchers.Main) {
                     currentSubtitleId = id
-                    currentSubtitleData.swapList(subtitleData)
+                    currentSubtitleData.swapList(subtitleData.sortedBy { it.from.totalMills })
                 }
             }.onFailure {
                 if (it is CancellationException) throw it
@@ -608,39 +554,34 @@ class VideoPlayerV3ViewModel(
             .toString()
     }
 
-    private fun selectOfficialCdnUrl(urls: List<String>): String {
-        if (!Prefs.preferOfficialCdn) {
-            logger.fInfo { "doesn't need to filter official cdn url, select the first url" }
-            return urls.first()
-        }
-        val filteredUrls = urls
-            .filter { !it.contains(".mcdn.bilivideo.") }
-            .filter { !it.contains(".szbdyd.com") }
-            .filter {
-                !Regex("^(https?://)?(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}(:\\d{1,5})?)(/[a-zA-Z0-9_./-]*)?(\\?.*)?$")
-                    .matches(it)
-            }
-        if (filteredUrls.isEmpty()) {
-            logger.fInfo { "doesn't find any official cdn url, select the first url" }
-            return urls.first()
-        } else {
-            logger.fInfo { "filtered official cdn urls: $filteredUrls" }
-            return filteredUrls.first()
+    fun updateMaskPreference(enabled: Boolean) {
+        currentDanmakuMask = enabled
+        maskJob?.cancel()
+        danmakuMasks.clear()
+        if (tvPlayback && enabled && danmakuPlayer != null && loadState == RequestState.Success) {
+            maskJob = viewModelScope.launch(Dispatchers.IO) { updateDanmakuMask() }
         }
     }
 
     private suspend fun updateDanmakuMask() {
-        runCatching {
+        val file = try {
+            File.createTempFile("bv-mask-", ".bin", maskCache)
+        } catch (_: IOException) {
+            return
+        }
+        try {
             val masks = videoPlayRepository.getDanmakuMask(
-                aid = currentAid,
-                cid = currentCid,
-                preferApiType = Prefs.apiType
+                destination = file, aid = currentAid, cid = currentCid, preferApiType = Prefs.apiType
             )
+            if (masks.isEmpty()) return
             danmakuMasks.swapListWithMainContext(masks)
-            logger.fInfo { "Load danmaku mask size: ${danmakuMasks.size}" }
-        }.onFailure {
-            if (it is CancellationException) throw it
-            logger.fWarn { "Load danmaku mask failed: ${it.stackTraceToString()}" }
+            awaitCancellation() // Keep the file only while this episode's overlay is enabled.
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logger.fWarn { "Mask unavailable: ${error.message}" }
+        } finally {
+            file.delete()
         }
     }
 
@@ -677,6 +618,7 @@ class VideoPlayerV3ViewModel(
                 danmakuPlayer?.seekTo(0L)
                 danmakuPlayer?.pause()
                 videoPlayer?.seekTo(0L)
+                videoPlayer?.start()
             }
 
             PlayMode.ListLoop -> {
@@ -687,59 +629,22 @@ class VideoPlayerV3ViewModel(
     }
 
     private fun playNextVideoInList(loop: Boolean = false) {
-        val currentIndex = availableVideoList
-            .indexOfFirst {
-                when (it) {
-                    is VideoListItemData -> it.cid == currentCid
-                    else -> false
-                }
-            }
-        if (currentIndex + 1 < availableVideoList.size) {
-            val nextVideos = availableVideoList.subList(
-                currentIndex + 1,
-                availableVideoList.size
-            )
-            val nextVideo =
-                nextVideos.firstOrNull { it is VideoListItemData }!! as VideoListItemData
-            logger.info { "Play next video: $nextVideo" }
-            partTitle = nextVideo.title
-            loadPlayUrl(
-                avid = nextVideo.aid,
-                cid = nextVideo.cid,
-                epid = nextVideo.epid,
-                seasonId = nextVideo.seasonId,
-                continuePlayNext = true
-            )
-        } else if (loop) {
-            //loop to first
-            val firstVideo =
-                availableVideoList.firstOrNull { it is VideoListItemData }!! as VideoListItemData
-            logger.info { "Loop to first video: $firstVideo" }
-            partTitle = firstVideo.title
-            loadPlayUrl(
-                avid = firstVideo.aid,
-                cid = firstVideo.cid,
-                epid = firstVideo.epid,
-                seasonId = firstVideo.seasonId,
-                continuePlayNext = true
-            )
-        }
+        val items = availableVideoList.filterIsInstance<VideoListItemData>()
+        val index = items.indexOfFirst { it.cid == currentCid }
+        if (index < 0) return
+        val next = items.getOrNull(index + 1) ?: if (loop) items.firstOrNull() else null
+        if (next == null) return
+        partTitle = next.title
+        loadPlayUrl(next.aid, next.cid, next.epid, next.seasonId, continuePlayNext = true)
     }
 
     override fun onCleared() {
         loadVideoJob?.cancel()
         subtitleJob?.cancel()
-        runCatching { subtitleHttpClient.close() }
         runCatching { videoPlayer?.pause() }
         runCatching { videoPlayer?.release() }
-        runCatching { danmakuPlayer?.pause() }
-        runCatching { danmakuPlayer?.release() }
         videoPlayer = null
-        danmakuPlayer = null
-        danmakuData.clear()
-        danmakuMasks.clear()
-        videoShot = null
-        currentSubtitleData.clear()
+        clearOverlay()
         super.onCleared()
     }
 }

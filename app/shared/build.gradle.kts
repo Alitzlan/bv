@@ -5,7 +5,6 @@ plugins {
     alias(gradleLibs.plugins.compose.compiler)
     alias(gradleLibs.plugins.google.ksp)
     alias(gradleLibs.plugins.google.protobuf)
-    alias(gradleLibs.plugins.google.services) apply false
     alias(gradleLibs.plugins.kotlin.android)
     alias(gradleLibs.plugins.kotlin.serialization)
 }
@@ -24,12 +23,12 @@ android {
             buildConfigField(
                 type = "int",
                 name = "VERSION_CODE",
-                value = "${AppConfiguration.versionCode}"
+                value = "${AppConfiguration.versionCode(project)}"
             )
             buildConfigField(
                 type = "String",
                 name = "VERSION_NAME",
-                value = "\"${AppConfiguration.versionName}\""
+                value = "\"${AppConfiguration.versionName(project)}\""
             )
             buildConfigField(
                 type = "String",
@@ -96,7 +95,6 @@ dependencies {
     annotationProcessor(androidx.room.compiler)
     ksp(androidx.room.compiler)
     ksp(libs.koin.ksp.compiler)
-    api(platform("${libs.firebase.bom.get()}"))
     api(androidx.activity.compose)
     api(androidx.core.ktx)
     api(androidx.core.splashscreen)
@@ -130,8 +128,6 @@ dependencies {
     api(libs.coil.compose)
     api(libs.coil.gif)
     api(libs.coil.svg)
-    api(libs.firebase.analytics)
-    api(libs.firebase.crashlytics)
     api(libs.geetest.sensebot)
     api(libs.koin.android)
     api(libs.koin.annotations)
@@ -145,8 +141,6 @@ dependencies {
     api(libs.ktor.client.encoding)
     api(libs.ktor.client.okhttp)
     api(libs.ktor.client.serialization.kotlinx)
-    api(libs.ktor.server.cio)
-    api(libs.ktor.server.core)
     api(libs.logging)
     api(libs.lottie)
     api(libs.material)

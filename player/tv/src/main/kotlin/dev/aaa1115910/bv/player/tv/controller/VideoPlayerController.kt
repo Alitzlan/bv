@@ -180,7 +180,7 @@ fun VideoPlayerController(
                         if (showSeekController) {
                             if (it.type == KeyEventType.KeyDown) return@onPreviewKeyEvent true
                             onGoTime(goTime)
-                            if (!videoPlayer.isPlaying) onPlay()
+                            if (!videoPlayer.playRequested || videoPlayerStateData.isError) onPlay()
                             moveState = SeekMoveState.Idle
                             showSeekController = false
                             return@onPreviewKeyEvent true
@@ -194,8 +194,8 @@ fun VideoPlayerController(
 
                         logger.fInfo { "[${it.key}] short press" }
                         if (it.type == KeyEventType.KeyDown) return@onPreviewKeyEvent true
-                        if (videoPlayer.isPlaying) onPause() else onPlay()
-                        return@onPreviewKeyEvent false
+                        if (videoPlayer.playRequested && !videoPlayerStateData.isError) onPause() else onPlay()
+                        return@onPreviewKeyEvent true
                     }
 
                     // KEYCODE_CENTER_LONG
@@ -258,21 +258,21 @@ fun VideoPlayerController(
                     Key.MediaPlayPause -> {
                         if (it.type == KeyEventType.KeyDown) return@onPreviewKeyEvent true
                         logger.info { "[${it.key} press]" }
-                        if (videoPlayer.isPlaying) onPause() else onPlay()
+                        if (videoPlayer.playRequested && !videoPlayerStateData.isError) onPause() else onPlay()
                         return@onPreviewKeyEvent true
                     }
 
                     Key.MediaPlay -> {
                         if (it.type == KeyEventType.KeyDown) return@onPreviewKeyEvent true
                         logger.info { "[${it.key} press]" }
-                        if (!videoPlayer.isPlaying) onPlay()
+                        if (!videoPlayer.playRequested || videoPlayerStateData.isError) onPlay()
                         return@onPreviewKeyEvent true
                     }
 
                     Key.MediaPause -> {
                         if (it.type == KeyEventType.KeyDown) return@onPreviewKeyEvent true
                         logger.info { "[${it.key} press]" }
-                        if (videoPlayer.isPlaying) onPause()
+                        if (videoPlayer.playRequested && !videoPlayerStateData.isError) onPause()
                         return@onPreviewKeyEvent true
                     }
 

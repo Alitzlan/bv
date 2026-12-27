@@ -18,11 +18,15 @@ import dev.aaa1115910.biliapi.entity.video.VideoShot
 import dev.aaa1115910.biliapi.grpc.utils.handleGrpcException
 import dev.aaa1115910.biliapi.http.BiliHttpApi
 import dev.aaa1115910.biliapi.http.BiliHttpProxyApi
+import io.grpc.Status
+import io.grpc.StatusException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import org.koin.core.annotation.Single
+import java.io.IOException
 import bilibili.pgc.gateway.player.v2.PlayURLGrpcKt as PgcPlayURLGrpcKt
 
 @Single
@@ -48,6 +52,30 @@ class VideoPlayRepository(
             PgcPlayURLGrpcKt.PlayURLCoroutineStub(channelRepository.proxyChannel!!)
         }.getOrNull()
 
+
+    // Keep successful alternatives while preserving the cause if every codec fails.
+    private suspend fun <T> fetchCodec(request: suspend () -> T): Result<T> = try {
+        Result.success(request())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: StatusException) {
+        when (failure.status.code) {
+            Status.Code.UNAVAILABLE, Status.Code.DEADLINE_EXCEEDED, Status.Code.RESOURCE_EXHAUSTED ->
+                Result.failure(IOException("播放服务暂时不可用", failure))
+            else -> Result.failure(failure)
+        }
+    } catch (failure: Exception) {
+        Result.failure(failure)
+    }
+
+    private fun <T : Any> mergeCodecs(replies: List<Result<T>>, convert: (T) -> PlayData): PlayData {
+        replies.mapNotNull { it.getOrNull()?.let(convert) }
+            .reduceOrNull { a, b -> a + b }?.let { return it }
+        val errors = replies.mapNotNull { it.exceptionOrNull() }
+        val failure = errors.firstOrNull { it is IOException } ?: errors.first()
+        handleGrpcException(failure)
+        throw failure
+    }
 
     suspend fun getPlayData(
         aid: Long,
@@ -78,7 +106,7 @@ class VideoPlayRepository(
                     )
                     val replies = codecTypes.map { codecType ->
                         async {
-                            val playUniteReply = runCatching {
+                            fetchCodec {
                                 playerStub?.playViewUnite(playViewUniteReq {
                                     vod = videoVod {
                                         this.aid = aid
@@ -90,23 +118,10 @@ class VideoPlayRepository(
                                         preferCodecType = codecType.toPlayerSharedCodeType()
                                     }
                                 }) ?: throw IllegalStateException("Player stub is not initialized")
-                            }.onFailure {
-                                // dont throw
-                                runCatching { handleGrpcException(it) }
-                                    .onFailure {
-                                        println("get play data failed: [aid=$aid, cid=$cid, preferCodec=$codecType, preferApiType=$preferApiType]")
-                                        it.printStackTrace()
-                                    }
-                            }.getOrNull()
-                            playUniteReply
+                            }
                         }
                     }.awaitAll()
-                    val result = replies.map {
-                        it?.let { PlayData.fromPlayViewUniteReply(it) }
-                    }.reduce { acc, playData ->
-                        acc?.let { playData?.let { acc + playData } ?: acc } ?: playData
-                    } ?: throw IllegalStateException("All codec types are failed to get play data")
-                    result
+                    mergeCodecs(replies) { PlayData.fromPlayViewUniteReply(it) }
                 }
             }
         }
@@ -172,7 +187,7 @@ class VideoPlayRepository(
                             preferCodecType = codecType.toPgcPlayUrlCodeType()
                         }
                         async {
-                            val playReply = runCatching {
+                            fetchCodec {
                                 if (enableProxy) {
                                     proxyPgcPlayUrlStub?.playView(req)
                                         ?: throw IllegalStateException("Proxy pgc play url stub is not initialized")
@@ -180,23 +195,10 @@ class VideoPlayRepository(
                                     pgcPlayUrlStub?.playView(req)
                                         ?: throw IllegalStateException("Pgc play url stub is not initialized")
                                 }
-                            }.onFailure {
-                                // dont throw
-                                runCatching { handleGrpcException(it) }
-                                    .onFailure {
-                                        println("get pgc play data failed: [aid=$aid, cid=$cid, epid=$epid, preferCodec=$codecType, preferApiType=$preferApiType]")
-                                        it.printStackTrace()
-                                    }
-                            }.getOrNull()
-                            playReply
+                            }
                         }
                     }.awaitAll()
-                    val result = replies.map {
-                        it?.let { PlayData.fromPgcPlayViewReply(it) }
-                    }.reduce { acc, playData ->
-                        acc?.let { playData?.let { acc + playData } ?: acc } ?: playData
-                    } ?: throw IllegalStateException("All codec types are failed to get play data")
-                    result
+                    mergeCodecs(replies) { PlayData.fromPgcPlayViewReply(it) }
                 }
             }
         }
@@ -273,6 +275,7 @@ class VideoPlayRepository(
     }
 
     suspend fun getDanmakuMask(
+        destination: java.io.File,
         aid: Long,
         cid: Long,
         preferApiType: ApiType = ApiType.Web
@@ -300,17 +303,18 @@ class VideoPlayRepository(
             }
         } ?: return emptyList()
 
-        val maskBinary = BiliHttpApi.download(danmakuMaskUrl.apply {
+        val url = danmakuMaskUrl.run {
             when (preferApiType) {
                 ApiType.Web -> replace("mobmask", "webmask")
                 ApiType.App -> replace("webmask", "mobmask")
             }
-        })
+        }
+        destination.outputStream().use { BiliHttpApi.downloadTo(url, it, 64 * 1024 * 1024) }
         val danmakuMaskType = when (preferApiType) {
             ApiType.Web -> DanmakuMaskType.WebMask
             ApiType.App -> DanmakuMaskType.MobMask
         }
-        return DanmakuMask.fromBinary(maskBinary, danmakuMaskType).segments
+        return DanmakuMask.fromFile(destination, danmakuMaskType).segments
     }
 
     suspend fun getVideoShot(

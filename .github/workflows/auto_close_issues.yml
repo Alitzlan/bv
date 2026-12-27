@@ -17,14 +17,3 @@ jobs:
           issue-number: ${{ github.event.issue.number }}
           labels: '无效'
           close-reason: 'not_planned'
-
-      - if: contains(github.event.issue.body, '我正在使用旧版本' )
-        id: close-old-version
-        name: Close Issue (old version)
-        uses: actions-cool/issues-helper@v3
-        with:
-          actions: 'create-comment,close-issue'
-          token: ${{ secrets.GITHUB_TOKEN }}
-          issue-number: ${{ github.event.issue.number }}
-          close-reason: 'not_planned'
-          body: 请先尝试使用当前最新 alpha 版本，如果问题依然存在再提交 issue

@@ -40,8 +40,8 @@ fun handleGrpcException(it: Throwable) {
             val statusDetailsKey = Metadata.Key.of(
                 "grpc-status-details-bin", Metadata.BINARY_BYTE_MARSHALLER
             )
-            val data = it.trailers[statusDetailsKey]
-            val status = Status.parseFrom(data).getDetail()
+            val data = it.trailers?.get(statusDetailsKey) ?: throw it
+            val status = runCatching { Status.parseFrom(data).getDetail() }.getOrElse { _ -> throw it }
             when (status) {
                 is bilibili.rpc.Status -> {
                     throw IllegalStateException(status.message)

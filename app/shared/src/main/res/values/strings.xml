@@ -74,7 +74,7 @@
     <string name="loading" tools:ignore="TypographyEllipsis">加载中...</string>
 
     <string name="log_list_empty">无日志</string>
-    <string name="log_qr_code_empty">请选择左侧日志文件</string>
+    <string name="log_preview_empty">请选择左侧日志文件，查看最近 32 KiB 的本地记录</string>
     <string name="log_save_now_button">手动保存日志</string>
     <string name="log_type_crash">崩溃</string>
     <string name="log_type_manual">手动</string>
@@ -219,8 +219,6 @@
     <string name="settings_other_alpha_title">Alpha 版更新</string>
     <string name="settings_other_ffmpeg_audio_renderer_text">尝试使用 FFmpeg 播放硬解不兼容的音频</string>
     <string name="settings_other_ffmpeg_audio_renderer_title">启用音频软解</string>
-    <string name="settings_other_firebase_text">这将帮助开发者更快地发现与解决大部分问题</string>
-    <string name="settings_other_firebase_title">发送错误日志</string>
     <string name="settings_other_fps_text">在屏幕左上角显示 FPS，这需要重启 App</string>
     <string name="settings_other_fps_title">FPS 显示</string>
     <string name="settings_storage_calculating">计算中</string>

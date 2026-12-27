@@ -4,7 +4,7 @@ import android.app.Activity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import dev.aaa1115910.bv.player.entity.LocalVideoPlayerConfigData
@@ -31,9 +31,6 @@ import dev.aaa1115910.bv.util.PlayerDebugPreferences
 import dev.aaa1115910.bv.util.Prefs
 import dev.aaa1115910.bv.util.swapList
 import dev.aaa1115910.bv.viewmodel.VideoPlayerV3ViewModel
-import io.github.oshai.kotlinlogging.KotlinLogging
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 
 @Composable
@@ -42,8 +39,6 @@ fun VideoPlayerV3Screen(
     playerViewModel: VideoPlayerV3ViewModel = koinViewModel()
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val logger = KotlinLogging.logger { }
 
     CompositionLocalProvider(
         LocalVideoPlayerSeekThumbData provides VideoPlayerSeekThumbData(
@@ -95,8 +90,8 @@ fun VideoPlayerV3Screen(
             currentSubtitleBackgroundOpacity = playerViewModel.currentSubtitleBackgroundOpacity,
             currentSubtitleBottomPadding = playerViewModel.currentSubtitleBottomPadding,
             currentPlayMode = playerViewModel.currentPlayMode,
-            incognitoMode = Prefs.incognitoMode,
-            showPlayerDebugInfo = PlayerDebugPreferences.showPlayerDebugInfo,
+            incognitoMode = remember { Prefs.incognitoMode },
+            showPlayerDebugInfo = remember { PlayerDebugPreferences.showPlayerDebugInfo },
         ),
         LocalVideoPlayerDanmakuMasksData provides VideoPlayerDanmakuMasksData(
             danmakuMasks = playerViewModel.danmakuMasks,
@@ -111,6 +106,7 @@ fun VideoPlayerV3Screen(
             danmakuPlayer = playerViewModel.danmakuPlayer,
             onSendHeartbeat = playerViewModel::uploadHistory,
             onClearBackToHistoryData = { playerViewModel.lastPlayed = 0 },
+            onRetry = playerViewModel::retryLoad,
             onLoadNextVideo = playerViewModel::playNextVideo,
             onExit = { (context as Activity).finish() },
             onLoadNewVideo = { videoListItem ->
@@ -127,23 +123,8 @@ fun VideoPlayerV3Screen(
                     }
                 }
             },
-            onResolutionChange = { resolutionCode, afterChange ->
-                scope.launch(Dispatchers.Default) {
-                    playerViewModel.playQuality(resolutionCode)
-                    afterChange()
-                    playerViewModel.currentQuality = resolutionCode
-                }
-            },
-            onCodecChange = { videoCodec, afterChange ->
-                playerViewModel.currentVideoCodec = videoCodec
-                scope.launch(Dispatchers.Default) {
-                    playerViewModel.playQuality(
-                        playerViewModel.currentQuality,
-                        playerViewModel.currentVideoCodec
-                    )
-                    afterChange()
-                }
-            },
+            onResolutionChange = { playerViewModel.changeTrack(qn = it) },
+            onCodecChange = { playerViewModel.changeTrack(codec = it) },
             onAspectRatioChange = { aspectRatio ->
                 playerViewModel.currentVideoAspectRatio = aspectRatio
             },
@@ -151,16 +132,11 @@ fun VideoPlayerV3Screen(
                 Prefs.defaultPlaySpeed = speed
                 playerViewModel.currentPlaySpeed = speed
             },
-            onAudioChange = { audio, afterChange ->
-                playerViewModel.currentAudio = audio
-                scope.launch(Dispatchers.Default) {
-                    playerViewModel.playQuality(audio = audio)
-                    afterChange()
-                }
-            },
+            onAudioChange = { playerViewModel.changeTrack(audio = it) },
             onDanmakuSwitchChange = { enabledDanmakuTypes ->
                 Prefs.defaultDanmakuTypes = enabledDanmakuTypes
                 playerViewModel.currentDanmakuTypes.swapList(enabledDanmakuTypes)
+                playerViewModel.updateDanmaku(enabledDanmakuTypes.isNotEmpty())
             },
             onDanmakuSizeChange = { scale ->
                 Prefs.defaultDanmakuScale = scale
@@ -176,7 +152,7 @@ fun VideoPlayerV3Screen(
             },
             onDanmakuMaskChange = { mask ->
                 Prefs.defaultDanmakuMask = mask
-                playerViewModel.currentDanmakuMask = mask
+                playerViewModel.updateMaskPreference(mask)
             },
             onSubtitleChange = { subtitle ->
                 playerViewModel.loadSubtitle(subtitle.id)

@@ -66,9 +66,10 @@ class VideoPlayerV3Activity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        initVideoPlayer()
-        //initDanmakuPlayer()
-        getParamsFromIntent()
+        if (playerViewModel.videoPlayer == null) {
+            initVideoPlayer()
+            getParamsFromIntent()
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             BVTheme(
@@ -79,22 +80,14 @@ class VideoPlayerV3Activity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        // Release native decoder, Surface and danmaku resources before the Activity/View tree is
-        // torn down. All release implementations are idempotent, so the ViewModel/onDispose cleanup
-        // can safely run afterward as a fallback.
-        runCatching { playerViewModel.videoPlayer?.pause() }
-        runCatching { playerViewModel.videoPlayer?.release() }
-        runCatching { playerViewModel.danmakuPlayer?.pause() }
-        runCatching { playerViewModel.danmakuPlayer?.release() }
-        super.onDestroy()
+    override fun onResume() {
+        super.onResume()
+        playerViewModel.setForeground(true)
     }
 
     override fun onPause() {
+        playerViewModel.setForeground(false)
         super.onPause()
-        playerViewModel.videoPlayer?.pause()
-        playerViewModel.danmakuPlayer?.pause()
     }
 
     private fun initVideoPlayer() {
@@ -116,11 +109,6 @@ class VideoPlayerV3Activity : ComponentActivity() {
         playerViewModel.videoPlayer = videoPlayer
     }
 
-    /*private fun initDanmakuPlayer() {
-        logger.info { "Init danamku player" }
-        runBlocking { playerViewModel.initDanmakuPlayer() }
-    }*/
-
     private fun getParamsFromIntent() {
         if (intent.hasExtra("avid")) {
             val aid = intent.getLongExtra("avid", 170001)
@@ -138,11 +126,7 @@ class VideoPlayerV3Activity : ComponentActivity() {
             val playerIconMoving = intent.getStringExtra("playerIconMoving") ?: ""
             dev.aaa1115910.bv.tv.activities.video.VideoPlayerV3Activity.Companion.logger.fInfo { "Launch parameter: [aid=$aid, cid=$cid]" }
             playerViewModel.apply {
-                loadPlayUrl(
-                    avid = aid,
-                    cid = cid,
-                    epid = epid.takeIf { it != 0 }
-                )
+                tvPlayback = true
                 this.title = title
                 this.partTitle = partTitle
                 this.lastPlayed = played
@@ -154,6 +138,7 @@ class VideoPlayerV3Activity : ComponentActivity() {
                 this.proxyArea = proxyArea
                 this.playerIconIdle = playerIconIdle
                 this.playerIconMoving = playerIconMoving
+                loadPlayUrl(aid, cid, epid.takeIf { it != 0 }, seasonId)
             }
         } else {
             dev.aaa1115910.bv.tv.activities.video.VideoPlayerV3Activity.Companion.logger.fInfo { "Null launch parameter" }
