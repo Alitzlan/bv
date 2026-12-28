@@ -271,7 +271,7 @@ data class PlayUrlV2Data(
 data class Durl(
     val order: Int,
     val length: Int,
-    val size: Int,
+    val size: Long,
     val ahead: String,
     val vhead: String,
     val url: String,

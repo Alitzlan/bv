@@ -16,9 +16,38 @@ data class PlayData(
     val needPay: Boolean = false,
 ) {
     companion object {
+        // A single progressive MP4 carries its own audio. Multiple segments must
+        // never be mistaken for mirrors or silently truncated to the first file.
+        private fun mp4Track(
+            quality: Int, codecId: Int, url: String, backups: List<String>,
+            lengthMs: Long, totalMs: Long
+        ): DashVideo? {
+            if (url.isBlank() && backups.none { it.isNotBlank() }) return null
+            return DashVideo(
+                quality = quality, baseUrl = url, backUrl = backups,
+                bandwidth = 0, codecId = codecId.takeIf { it > 0 } ?: 7,
+                width = 0, height = 0, frameRate = "",
+                muxed = true,
+                partialDurationMs = lengthMs.takeIf { it > 0 && totalMs - it > 2_000 }
+            )
+        }
+
+
         fun fromPlayViewUniteReply(playViewUniteReply: PlayViewUniteReply): PlayData {
-            val streamList =
-                playViewUniteReply.vodInfo.streamListList.filter { it.dashVideoOrNull != null }
+            val vod = playViewUniteReply.vodInfo
+            val streamList = vod.streamListList.filter { it.dashVideoOrNull != null }
+            if (streamList.isEmpty()) {
+                val tracks = vod.streamListList.mapNotNull { stream ->
+                    val info = stream.streamInfo
+                    if (info.errCode != 0 || info.format.ifBlank { vod.format } != "mp4") {
+                        return@mapNotNull null
+                    }
+                    val file = stream.segmentVideo.segmentList.singleOrNull() ?: return@mapNotNull null
+                    mp4Track(info.quality, vod.videoCodecid, file.url, file.backupUrlList,
+                        file.length, vod.timelength)
+                }
+                return PlayData(tracks, emptyList())
+            }
             val audioList = playViewUniteReply.vodInfo.dashAudioList
             val dolbyItem = playViewUniteReply.vodInfo.dolbyOrNull?.audioList?.firstOrNull()
             val lossLessItem =
@@ -128,6 +157,13 @@ data class PlayData(
 
         fun fromPlayUrlData(playUrlData: dev.aaa1115910.biliapi.http.entity.video.PlayUrlData): PlayData {
             val videos = playUrlData.dash?.video ?: emptyList()
+            if (videos.isEmpty() && playUrlData.format == "mp4" && !playUrlData.isDrm) {
+                val track = playUrlData.durl.singleOrNull()?.let { file ->
+                    mp4Track(playUrlData.quality, playUrlData.videoCodecId, file.url,
+                        file.backupUrl, file.length.toLong(), playUrlData.timeLength.toLong())
+                }
+                return PlayData(listOfNotNull(track), emptyList(), needPay = playUrlData.isPreview == 1)
+            }
             val audios = playUrlData.dash?.audio
             val dolbyItem = playUrlData.dash?.dolby?.audio?.firstOrNull()
             val flacItem = playUrlData.dash?.flac?.audio
@@ -341,7 +377,9 @@ data class DashVideo(
     val height: Int,
     val frameRate: String,
     val backUrl: List<String>,
-    val codecs: String? = null
+    val codecs: String? = null,
+    val muxed: Boolean = false,
+    val partialDurationMs: Long? = null
 )
 
 /**

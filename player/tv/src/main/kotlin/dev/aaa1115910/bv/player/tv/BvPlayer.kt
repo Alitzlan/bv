@@ -200,6 +200,12 @@ fun BvPlayer(
             isError = false
             isBuffering = false
             exception = null
+            // Progressive streams have no dimensions until the decoder is ready.
+            if (videoPlayerVideoInfoData.width == 0 && videoPlayer.videoWidth > 0 &&
+                videoPlayer.videoHeight > 0
+            ) {
+                defaultAspectRatio = videoPlayer.videoWidth.toFloat() / videoPlayer.videoHeight
+            }
             updateVideoAspectRatio()
 
             //reset default play speed

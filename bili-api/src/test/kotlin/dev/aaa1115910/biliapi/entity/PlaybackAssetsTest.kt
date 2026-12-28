@@ -26,6 +26,58 @@ import kotlin.test.assertTrue
 
 class PlaybackAssetsTest {
     @Test
+    fun appSegmentMp4KeepsEmbeddedAudioAndActualDuration() {
+        val reply = bilibili.app.playerunite.v1.playViewUniteReply {
+            vodInfo = bilibili.playershared.vodInfo {
+                format = "mp4"
+                videoCodecid = 7
+                timelength = 4_137_795L
+                streamList += bilibili.playershared.stream {
+                    streamInfo = bilibili.playershared.streamInfo { quality = 112 }
+                }
+                streamList += bilibili.playershared.stream {
+                    streamInfo = bilibili.playershared.streamInfo { quality = 64 }
+                    segmentVideo = bilibili.playershared.segmentVideo {
+                        segment += bilibili.playershared.responseUrl {
+                            url = "https://example.invalid/video.mp4"
+                            backupUrl += "https://backup.invalid/video.mp4"
+                            length = 999_991L
+                        }
+                    }
+                }
+            }
+        }
+        val data = PlayData.fromPlayViewUniteReply(reply)
+        val track = (data + data).dashVideos.single()
+        assertTrue(track.muxed)
+        assertEquals(64, track.quality)
+        assertEquals(7, track.codecId)
+        assertEquals(999_991L, track.partialDurationMs)
+        assertEquals(listOf("https://backup.invalid/video.mp4"), track.backUrl)
+        assertTrue(data.dashAudios.isEmpty())
+    }
+
+    @Test
+    fun webMp4RespectsPreviewAndDoesNotMistakeSegmentsForMirrors() {
+        val file = dev.aaa1115910.biliapi.http.entity.video.Durl(
+            1, 99_900, 12345, "", "", "https://example.invalid/video.mp4"
+        )
+        val response = dev.aaa1115910.biliapi.http.entity.video.PlayUrlData(
+            from = "", result = "", message = "", quality = 32, format = "mp4",
+            timeLength = 100_000, acceptFormat = "mp4", videoCodecId = 7,
+            seekParam = "start", seekType = "second", durl = listOf(file)
+        )
+        val track = PlayData.fromPlayUrlData(response).dashVideos.single()
+        assertTrue(track.muxed)
+        assertNull(track.partialDurationMs)
+        assertTrue(PlayData.fromPlayUrlData(response.copy(isPreview = 1)).needPay)
+        assertTrue(PlayData.fromPlayUrlData(response.copy(isDrm = true)).dashVideos.isEmpty())
+        assertTrue(PlayData.fromPlayUrlData(response.copy(
+            durl = listOf(file, file.copy(order = 2))
+        )).dashVideos.isEmpty())
+    }
+
+    @Test
     fun rejectedOrEmptyAppPreviewFallsBackToWeb() = runBlocking {
         val shot = VideoShot(listOf(0u, 7u, 13u), listOf("sheet"), 10, 10, 160, 90)
         for (failure in listOf(false, true)) {

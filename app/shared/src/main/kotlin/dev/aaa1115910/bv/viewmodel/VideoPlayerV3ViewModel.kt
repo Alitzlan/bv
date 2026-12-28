@@ -107,6 +107,7 @@ class VideoPlayerV3ViewModel(
     var loadState by mutableStateOf(RequestState.Ready)
     var errorMessage by mutableStateOf("")
 
+    private var partialDurationMs: Long? = null
     private var playData: PlayData? by mutableStateOf(null)
     val danmakuMasks = mutableStateListOf<DanmakuMaskSegment>()
     var videoShot: VideoShot? by mutableStateOf(null)
@@ -203,6 +204,7 @@ class VideoPlayerV3ViewModel(
             if (foreground) videoPlayer?.start()
             clearOverlay()
             playData = null
+            partialDurationMs = null
             needPay = false
             errorMessage = ""
             loadState = RequestState.Doing
@@ -343,6 +345,7 @@ class VideoPlayerV3ViewModel(
         currentQuality = qn
         currentAudio = audio
         currentVideoCodec = selected
+        partialDurationMs = video.partialDurationMs
         currentVideoHeight = video.height
         currentVideoWidth = video.width
         val player = videoPlayer ?: return@withContext
@@ -355,6 +358,11 @@ class VideoPlayerV3ViewModel(
         player.speed = currentPlaySpeed
         player.prepare()
         if (position > 0L) player.seekTo(position)
+        video.partialDurationMs?.let { length ->
+            if (lastPlayed >= length) lastPlayed = 0
+            val seconds = (length + 500) / 1000
+            addLogs("当前仅可播放前 ${seconds / 60} 分 ${seconds % 60} 秒")
+        }
         addLogs("播放 ${qn.getShortDisplayName(BVApp.context)} · ${selected.name}")
     }
 
@@ -376,6 +384,7 @@ class VideoPlayerV3ViewModel(
         }
         val videos = candidates(video.baseUrl, video.backUrl)
         require(videos.isNotEmpty()) { "没有可用的视频地址" }
+        if (video.muxed) return PlaybackUrls(videos, emptyList())
         return PlaybackUrls(videos, track?.let { candidates(it.baseUrl, it.backUrl) }.orEmpty())
     }
 
@@ -502,6 +511,8 @@ class VideoPlayerV3ViewModel(
     }
 
     fun uploadHistory(time: Int) {
+        // Ending a partial MP4 is not completion of the full episode.
+        if (time < 0 && partialDurationMs != null) return
         // Capture the outgoing episode synchronously, before the next selection updates state.
         val aid = currentAid
         val cid = currentCid
@@ -628,6 +639,10 @@ class VideoPlayerV3ViewModel(
 
     fun playNextVideo() {
         logger.fInfo { "Video finished" }
+        if (partialDurationMs != null) {
+            viewModelScope.launch { addLogs("可播放片段已结束，当前接口未提供完整视频") }
+            return
+        }
         when (currentPlayMode) {
             PlayMode.Single -> {
                 logger.info { "Play mode: $currentPlayMode, do nothing" }
