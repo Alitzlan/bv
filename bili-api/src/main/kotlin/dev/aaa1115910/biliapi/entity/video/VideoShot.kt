@@ -16,7 +16,7 @@ data class VideoShot(
     fun tileAt(seconds: Long): Tile? {
         if (imageCountX !in 1..100 || imageCountY !in 1..100 || times.isEmpty()) return null
         val time = seconds.coerceIn(0, 65535).toUShort()
-        val index = times.binarySearch(time).let { if (it < 0) -it - 1 else it }
+        val index = times.binarySearch(time).let { if (it < 0) (-it - 2).coerceAtLeast(0) else it }
             .coerceAtMost(times.lastIndex)
         val sheet = images.getOrNull(index / (imageCountX * imageCountY)) ?: return null
         return Tile(sheet, index % imageCountX, index / imageCountX % imageCountY)
@@ -25,7 +25,7 @@ data class VideoShot(
     companion object {
         suspend fun fromVideoShot(videoShot: dev.aaa1115910.biliapi.http.entity.video.VideoShot): VideoShot? {
             if (videoShot.image.isEmpty()) return null
-            val times = videoShot.index ?: run {
+            val times = videoShot.index?.takeIf { it.size >= 2 } ?: run {
                 val url = videoShot.pvData ?: return null
                 val bytes = BiliHttpApi.downloadLimited(url, 128 * 1024)
                 val input = DataInputStream(bytes.inputStream())

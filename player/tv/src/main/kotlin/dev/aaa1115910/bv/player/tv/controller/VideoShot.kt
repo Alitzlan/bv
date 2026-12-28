@@ -11,7 +11,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -34,7 +36,7 @@ import dev.aaa1115910.biliapi.entity.video.VideoShot
 import dev.aaa1115910.bv.player.tv.VideoSeekBar
 import dev.aaa1115910.bv.player.util.VideoShotLoader
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 
 @Composable
 fun VideoShot(
@@ -51,15 +53,22 @@ fun VideoShot(
     var bitmap by remember(videoShot) { mutableStateOf<ImageBitmap?>(null) }
     var imageWidth by remember { mutableStateOf(0.dp) }
 
-    LaunchedEffect(loader, tile) {
-        if (tile == null || view.isInEditMode) return@LaunchedEffect
-        delay(80) // Coalesce repeated remote key presses.
-        bitmap = try {
-            loader.load(tile)?.asImageBitmap()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null // Preview failures must not interrupt playback.
+    val target by rememberUpdatedState(tile)
+    LaunchedEffect(loader, tile?.url) {
+        if (view.isInEditMode) return@LaunchedEffect
+        bitmap = null
+        // Keep the download alive across repeat keys within a sheet. Once it arrives,
+        // decode the newest requested tile instead of replaying queued key presses.
+        snapshotFlow { target }.conflate().collect { requested ->
+            if (requested == null) return@collect
+            try {
+                val decoded = loader.load(requested)
+                if (target == requested) bitmap = decoded?.asImageBitmap()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                bitmap = null
+            }
         }
     }
     val image = bitmap ?: if (view.isInEditMode) ImageBitmap(1, 1) else return

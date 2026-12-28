@@ -10,6 +10,8 @@ import com.sun.net.httpserver.HttpServer
 import dev.aaa1115910.biliapi.http.streamAsset
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import dev.aaa1115910.biliapi.repositories.loadSeekPreview
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -23,6 +25,37 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PlaybackAssetsTest {
+    @Test
+    fun rejectedOrEmptyAppPreviewFallsBackToWeb() = runBlocking {
+        val shot = VideoShot(listOf(0u, 7u, 13u), listOf("sheet"), 10, 10, 160, 90)
+        for (failure in listOf(false, true)) {
+            val calls = mutableListOf<ApiType>()
+            val result = loadSeekPreview(ApiType.App) {
+                calls.add(it)
+                if (it == ApiType.Web) shot else if (failure) error("-400") else null
+            }
+            assertEquals(listOf(ApiType.App, ApiType.Web), calls)
+            assertEquals(VideoShot.Tile("sheet", 0, 0), result?.tileAt(6))
+            assertEquals(VideoShot.Tile("sheet", 1, 0), result?.tileAt(7))
+        }
+    }
+
+    @Test
+    fun successfulPreviewOrCancellationNeverStartsAnotherRequest() = runBlocking {
+        val shot = VideoShot(listOf(0u), listOf("sheet"), 10, 10, 160, 90)
+        for (api in ApiType.entries) {
+            val calls = mutableListOf<ApiType>()
+            assertEquals(shot, loadSeekPreview(api) { calls.add(it); shot })
+            assertEquals(listOf(api), calls)
+        }
+        val calls = mutableListOf<ApiType>()
+        val failure = assertFails {
+            loadSeekPreview(ApiType.App) { calls.add(it); throw CancellationException() }
+        }
+        assertIs<CancellationException>(failure)
+        assertEquals(listOf(ApiType.App), calls)
+    }
+
     @Test
     fun chunkedAssetsRespectByteBudget() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

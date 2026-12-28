@@ -322,11 +322,31 @@ class VideoPlayRepository(
         cid: Long,
         preferApiType: ApiType = ApiType.Web
     ): VideoShot? {
-        val videoShortResponse = when (preferApiType) {
-            ApiType.Web -> BiliHttpApi.getWebVideoShot(aid = aid, cid = cid)
-            ApiType.App -> BiliHttpApi.getAppVideoShot(aid = aid, cid = cid)
+        return loadSeekPreview(preferApiType) { source ->
+            val response = when (source) {
+                ApiType.Web -> BiliHttpApi.getWebVideoShot(
+                    aid = aid, cid = cid, needJsonArrayIndex = true
+                )
+                ApiType.App -> BiliHttpApi.getAppVideoShot(aid = aid, cid = cid)
+            }
+            VideoShot.fromVideoShot(response.getResponseData())
         }
-        val videoShot = VideoShot.fromVideoShot(videoShortResponse.getResponseData())
-        return videoShot
     }
+}
+
+// The App endpoint can reject a playable video or return no thumbnail sheet.
+internal suspend fun loadSeekPreview(
+    preferred: ApiType,
+    fetch: suspend (ApiType) -> VideoShot?
+): VideoShot? {
+    if (preferred == ApiType.App) {
+        try {
+            fetch(ApiType.App)?.takeIf { it.tileAt(0) != null }?.let { return it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Only preview metadata falls back. Leave the playback API unchanged.
+        }
+    }
+    return fetch(ApiType.Web)
 }
